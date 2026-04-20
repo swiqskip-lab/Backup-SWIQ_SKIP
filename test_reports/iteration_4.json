@@ -1,0 +1,44 @@
+{
+  "summary": "Iteration 3 (profile management + 30-day calendar + phone on walk-ins) fully verified. Backend: 10/10 pytest pass (test_iter3_features.py) covering PUT /auth/me, register with phone, slots endpoint (list + unavailable + 403 for customer), scheduled vs live-queue bookings, walk-in with phone, regression on all 4 demo logins and client_code on services. Frontend: customer Edit-profile screen renders with name/phone/address/photo-picker/save; Service detail page renders 30 horizontal date cells and 36 time slots (09:00\u201317:45 every 15m); tapping date+slot updates the book button to 'Book 2026-04-21 at 09:00'. Staff dashboard: AVAILABILITY row renders 30 cells; tapping toggles red and persists across reloads; Walk-in modal has BOTH name and phone inputs; submitting with phone creates a waiting appointment that surfaces a staff-call-* button (tap-to-call) in the WAITING list. Previously passing features (login, live queue WebSocket, call-next, status change, client_code, walk-in) all still work.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "service/[id].tsx", "issues": ["service.description text appears twice on the service detail page \u2014 once before the stats row and once directly above the calendar. Minor visual duplication, not blocking."]}
+    ],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter3_features.py",
+    "/app/backend/tests/test_iter2_features.py",
+    "/app/backend/tests/test_queuelive.py",
+    "/app/test_reports/pytest/pytest_iter3.xml"
+  ],
+  "action_items": [
+    "OPTIONAL \u2014 Remove the duplicated {service.description} render on service/[id].tsx so it shows only once.",
+    "OPTIONAL \u2014 On RN Web, Linking.openURL('tel:...') wires as onPress (no native <a href=\"tel:\"> in DOM). Works on iOS/Android builds; on the web preview the click is a no-op. Consider conditional <a href={`tel:${phone}`}> via Platform.OS === 'web' if web dialer support matters."
+  ],
+  "critical_code_review_comments": [
+    "Backend: ProfileUpdateIn correctly uses Optional fields + `.dict()` then filters None \u2014 partial updates work. User model exposes phone/address/photo with safe defaults (''). Slot generation math on GET /services/{id}/slots is correct: floor division, honors working_hours_start/end + slot_minutes, excludes past-end slot, counts bookings in (scheduled|waiting|serving).",
+    "Backend: POST /appointments cleanly branches on (scheduled_date && scheduled_time) \u2192 status 'scheduled'. Walk-in endpoint stores user_phone=body.phone. All tested endpoints return 200 + proper data.",
+    "Frontend: edit-profile.tsx uses KeyboardAvoidingView + ScrollView + phone-pad keyboard \u2014 good mobile UX. Service detail calendar + slot picker re-renders correctly; booking body conditionally sets scheduled_date/time. Staff dashboard AvAILABILITY row toggles via find_one_and_update on unavailable_dates.",
+    "Minor: bcrypt passlib warning in backend logs ('module bcrypt has no attribute __about__') is cosmetic \u2014 does not break login.",
+    "Minor: Duplicate {service.description} render on service/[id].tsx (see design_issues)."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter3_features.py (new)"
+  ],
+  "success_rate": {
+    "backend": "100% (10/10 iter-3 tests)",
+    "frontend": "100% of iter-3 flows (profile edit, calendar, slots, book label, staff availability persistence, walk-in name+phone, staff-call-* button)"
+  },
+  "seed_data_creation": "Test run created 1 TEST_iter3_<ts> walk-in on svc_demo_clinic with phone +1 555 7777 (still in WAITING). Unavailable_dates on svc_demo_clinic cleared at end of run. Demo customer profile now has phone '+1 555 0100' and address 'TEST addr 1' / '123 TEST Street' persisted in DB.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Expo web preview needed a restart + ~90s warmup once during this run (a stale bundle initially did not ship the iter-3 calendar/walk-in-phone changes). If UI testIDs like cal-date-*, slot-*, staff-avail-*, staff-walkin-phone-input don't appear, run `sudo supervisorctl restart expo` and wait for 'Web Bundled ... entry.js' in expo.out.log before retrying. All iter-3 backend endpoints and frontend flows confirmed working.",
+  "rca_of_issue": "N/A \u2014 no outstanding bugs. The only transient issue was a stale Expo web bundle on the preview URL; after `supervisorctl restart expo` + bundle finish, all iter-3 UI elements rendered exactly as coded."
+}

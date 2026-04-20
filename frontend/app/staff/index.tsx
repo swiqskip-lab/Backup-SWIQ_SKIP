@@ -29,6 +29,7 @@ export default function StaffDashboard() {
   const [working, setWorking] = useState(false);
   const [walkInModal, setWalkInModal] = useState(false);
   const [walkInName, setWalkInName] = useState('');
+  const [walkInPhone, setWalkInPhone] = useState('');
   const wsRef = useRef<WebSocket | null>(null);
 
   const loadServices = useCallback(async () => {
@@ -99,10 +100,27 @@ export default function StaffDashboard() {
     try {
       await apiRequest(`/services/${selected}/walk-in`, {
         method: 'POST',
-        body: JSON.stringify({ name: walkInName.trim() }),
+        body: JSON.stringify({ name: walkInName.trim(), phone: walkInPhone.trim() }),
       }, token);
       setWalkInName('');
+      setWalkInPhone('');
       setWalkInModal(false);
+    } catch (e: any) {
+      Alert.alert('Error', e.message);
+    }
+  };
+
+  const toggleDateUnavailable = async (iso: string) => {
+    if (!selected || !service) return;
+    const current = service.unavailable_dates || [];
+    const next = current.includes(iso) ? current.filter((d: string) => d !== iso) : [...current, iso];
+    try {
+      const updated = await apiRequest(`/services/${selected}/availability`, {
+        method: 'POST',
+        body: JSON.stringify({ unavailable_dates: next }),
+      }, token);
+      // update local list
+      setServices((prev) => prev.map((s) => s.service_id === selected ? updated : s));
     } catch (e: any) {
       Alert.alert('Error', e.message);
     }
@@ -229,6 +247,30 @@ export default function StaffDashboard() {
           </View>
         </View>
 
+        <Text style={styles.sectionTitle}>AVAILABILITY · NEXT 30 DAYS</Text>
+        <Text style={styles.availHint}>Tap a date to mark it unavailable. Customers won&apos;t be able to book that day.</Text>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+          {Array.from({ length: 30 }).map((_, i) => {
+            const d = new Date();
+            d.setDate(d.getDate() + i);
+            const iso = d.toISOString().slice(0, 10);
+            const off = (service?.unavailable_dates || []).includes(iso);
+            return (
+              <TouchableOpacity
+                key={iso}
+                testID={`staff-avail-${iso}`}
+                onPress={() => toggleDateUnavailable(iso)}
+                style={[styles.availCell, off && styles.availCellOff]}
+              >
+                <Text style={[styles.availDow, off && { color: '#fff' }]}>
+                  {d.toLocaleDateString('en', { weekday: 'short' }).toUpperCase()}
+                </Text>
+                <Text style={[styles.availNum, off && { color: '#fff' }]}>{d.getDate()}</Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+
         <View style={styles.waitingHeader}>
           <Text style={styles.sectionTitle}>
             WAITING ({waiting.length})
@@ -293,6 +335,15 @@ export default function StaffDashboard() {
               placeholder="Customer name"
               placeholderTextColor={COLORS.textMuted}
               style={styles.modalInput}
+            />
+            <TextInput
+              testID="staff-walkin-phone-input"
+              value={walkInPhone}
+              onChangeText={setWalkInPhone}
+              placeholder="Phone (optional)"
+              placeholderTextColor={COLORS.textMuted}
+              style={styles.modalInput}
+              keyboardType="phone-pad"
               onSubmitEditing={addWalkIn}
             />
             <View style={styles.modalActions}>
@@ -411,4 +462,24 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.pill, backgroundColor: COLORS.primary,
   },
   modalConfirmText: { color: '#fff', fontWeight: '600' },
+  callBtn: {
+    padding: 8, marginRight: 4,
+    backgroundColor: COLORS.statusRunningBg,
+    borderRadius: 16,
+  },
+  modalConfirmText: { color: '#fff', fontWeight: '600' },
+  callBtn: {
+    padding: 8, marginRight: 4,
+    backgroundColor: COLORS.statusRunningBg,
+    borderRadius: 16,
+  },
+  availHint: { fontSize: 11, color: COLORS.textMuted, marginBottom: SPACING.xs },
+  availCell: {
+    width: 48, paddingVertical: 8, alignItems: 'center',
+    borderRadius: RADIUS.input, borderWidth: 1, borderColor: COLORS.border,
+    backgroundColor: COLORS.surface,
+  },
+  availCellOff: { backgroundColor: COLORS.statusDelayed, borderColor: COLORS.statusDelayed },
+  availDow: { fontSize: 9, letterSpacing: 1, color: COLORS.textMuted, fontWeight: '600' },
+  availNum: { fontSize: 16, fontWeight: '700', color: COLORS.primary, marginTop: 2 },
 });

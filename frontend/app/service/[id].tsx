@@ -19,12 +19,41 @@ import { COLORS, SPACING, RADIUS } from '../../theme';
 export default function ServiceDetail() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const { token } = useAuth();
+  const { token, user } = useAuth();
   const [service, setService] = useState<any>(null);
   const [snap, setSnap] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [booking, setBooking] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  const [slots, setSlots] = useState<any[]>([]);
+  const [slotsLoading, setSlotsLoading] = useState(false);
+  const [selectedSlot, setSelectedSlot] = useState<string | null>(null);
+
+  const next30Days = React.useMemo(() => {
+    const arr: Date[] = [];
+    const today = new Date();
+    for (let i = 0; i < 30; i++) {
+      const d = new Date(today);
+      d.setDate(today.getDate() + i);
+      arr.push(d);
+    }
+    return arr;
+  }, []);
+
+  const loadSlots = async (iso: string) => {
+    setSelectedDate(iso);
+    setSelectedSlot(null);
+    setSlotsLoading(true);
+    try {
+      const res = await apiRequest(`/services/${id}/slots?date=${iso}`, { method: 'GET' }, token);
+      setSlots(res.available ? res.slots : []);
+    } catch {
+      setSlots([]);
+    } finally {
+      setSlotsLoading(false);
+    }
+  };
 
   useEffect(() => {
     (async () => {
@@ -60,12 +89,18 @@ export default function ServiceDetail() {
   const onBook = async () => {
     setBooking(true);
     try {
+      const body: any = { service_id: id, phone: (user as any)?.phone || '' };
+      if (selectedDate && selectedSlot) {
+        body.scheduled_date = selectedDate;
+        body.scheduled_time = selectedSlot;
+      }
       await apiRequest('/appointments', {
         method: 'POST',
-        body: JSON.stringify({ service_id: id }),
+        body: JSON.stringify(body),
       }, token);
-      Alert.alert('Booked!', 'You have joined the queue.', [
-        { text: 'View my queue', onPress: () => router.replace('/(tabs)/queue') },
+      const msg = selectedDate ? `Booked for ${selectedDate} at ${selectedSlot}.` : 'You have joined the live queue.';
+      Alert.alert('Booked!', msg, [
+        { text: 'OK', onPress: () => router.replace(selectedDate ? '/(tabs)/appointments' : '/(tabs)/queue') },
       ]);
     } catch (e: any) {
       Alert.alert('Could not book', e.message);
@@ -159,6 +194,72 @@ export default function ServiceDetail() {
             </View>
           ) : null}
 
+          <Text style={styles.desc}>{service.description}</Text>
+
+          <View style={styles.calendarBox}>
+            <View style={styles.calendarHeader}>
+              <Text style={styles.calTitle}>BOOK AHEAD · NEXT 30 DAYS</Text>
+              {selectedDate ? (
+                <TouchableOpacity onPress={() => { setSelectedDate(null); setSlots([]); setSelectedSlot(null); }}>
+                  <Text style={styles.clearText}>Clear</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+              {next30Days.map((d) => {
+                const iso = d.toISOString().slice(0, 10);
+                const unavail = (service.unavailable_dates || []).includes(iso);
+                const active = selectedDate === iso;
+                return (
+                  <TouchableOpacity
+                    key={iso}
+                    testID={`cal-date-${iso}`}
+                    disabled={unavail}
+                    onPress={() => loadSlots(iso)}
+                    style={[styles.dateCell, active && styles.dateCellActive, unavail && styles.dateCellDisabled]}
+                  >
+                    <Text style={[styles.dateDow, active && { color: '#fff' }]}>
+                      {d.toLocaleDateString('en', { weekday: 'short' }).toUpperCase()}
+                    </Text>
+                    <Text style={[styles.dateNum, active && { color: '#fff' }, unavail && { textDecorationLine: 'line-through' }]}>
+                      {d.getDate()}
+                    </Text>
+                    <Text style={[styles.dateMon, active && { color: '#fff' }]}>
+                      {d.toLocaleDateString('en', { month: 'short' }).toUpperCase()}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+
+            {selectedDate && slots.length > 0 ? (
+              <View style={styles.slotsGrid}>
+                {slots.map((s: any) => {
+                  const active = selectedSlot === s.time;
+                  return (
+                    <TouchableOpacity
+                      key={s.time}
+                      testID={`slot-${s.time}`}
+                      disabled={!s.available}
+                      onPress={() => setSelectedSlot(s.time)}
+                      style={[styles.slotCell, active && styles.slotCellActive, !s.available && styles.slotCellDisabled]}
+                    >
+                      <Text style={[styles.slotTime, active && { color: '#fff' }, !s.available && { color: COLORS.textMuted }]}>
+                        {s.time}
+                      </Text>
+                      {!s.available ? <Text style={styles.slotBooked}>Full</Text> : null}
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            ) : null}
+
+            {selectedDate && slots.length === 0 && !slotsLoading ? (
+              <Text style={styles.slotEmpty}>Provider is unavailable on this date.</Text>
+            ) : null}
+            {slotsLoading ? <ActivityIndicator color={COLORS.primary} style={{ marginTop: SPACING.md }} /> : null}
+          </View>
+
           <TouchableOpacity
             testID="service-book-btn"
             style={[styles.bookBtn, (status === 'closed' || booking) && { opacity: 0.5 }]}
@@ -167,7 +268,9 @@ export default function ServiceDetail() {
           >
             {booking ? <ActivityIndicator color="#fff" /> : (
               <Text style={styles.bookBtnText}>
-                {status === 'closed' ? 'Service closed' : `Join queue  ·  Token #${(snap?.queue?.length ?? 0) + 1}`}
+                {status === 'closed' ? 'Service closed' :
+                  selectedDate && selectedSlot ? `Book ${selectedDate} at ${selectedSlot}` :
+                  `Join live queue · Token #${(snap?.queue?.length ?? 0) + 1}`}
               </Text>
             )}
           </TouchableOpacity>
@@ -231,4 +334,29 @@ const styles = StyleSheet.create({
     alignItems: 'center', justifyContent: 'center',
     backgroundColor: COLORS.surface,
   },
+  calendarBox: { marginTop: SPACING.md, gap: SPACING.sm },
+  calendarHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  calTitle: { fontSize: 11, letterSpacing: 1.5, color: COLORS.textMuted, fontWeight: '700' },
+  clearText: { color: COLORS.accent, fontSize: 12, fontWeight: '500' },
+  dateCell: {
+    width: 60, paddingVertical: 10, alignItems: 'center',
+    borderRadius: RADIUS.input, borderWidth: 1, borderColor: COLORS.border,
+    backgroundColor: COLORS.surface,
+  },
+  dateCellActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
+  dateCellDisabled: { backgroundColor: COLORS.surfaceMuted, borderStyle: 'dashed' },
+  dateDow: { fontSize: 10, letterSpacing: 1, color: COLORS.textMuted, fontWeight: '600' },
+  dateNum: { fontSize: 20, fontWeight: '700', color: COLORS.primary, marginTop: 2 },
+  dateMon: { fontSize: 10, color: COLORS.textMuted, marginTop: 2 },
+  slotsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: SPACING.sm },
+  slotCell: {
+    paddingHorizontal: 12, paddingVertical: 8,
+    borderRadius: RADIUS.pill, borderWidth: 1, borderColor: COLORS.border,
+    backgroundColor: COLORS.surface, alignItems: 'center',
+  },
+  slotCellActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
+  slotCellDisabled: { backgroundColor: COLORS.surfaceMuted },
+  slotTime: { fontSize: 13, color: COLORS.textMain, fontWeight: '500' },
+  slotBooked: { fontSize: 9, color: COLORS.textMuted, marginTop: 2 },
+  slotEmpty: { color: COLORS.textMuted, fontSize: 13, marginTop: SPACING.md, textAlign: 'center' },
 });

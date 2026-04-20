@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, ScrollView } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Image } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -16,14 +16,32 @@ export default function Profile() {
     <SafeAreaView style={styles.safe}>
       <ScrollView contentContainerStyle={styles.container}>
         <View style={styles.avatarBox}>
-          <Text style={styles.avatarText}>{user.name.charAt(0).toUpperCase()}</Text>
+          {(user as any).photo ? (
+            <Image source={{ uri: (user as any).photo }} style={{ width: 96, height: 96, borderRadius: 48 }} />
+          ) : (
+            <Text style={styles.avatarText}>{user.name.charAt(0).toUpperCase()}</Text>
+          )}
         </View>
         <Text style={styles.name}>{user.name}</Text>
         <Text style={styles.email}>{user.email}</Text>
+        {(user as any).phone ? <Text style={styles.email}>{(user as any).phone}</Text> : null}
 
         <View style={styles.rolePill}>
           <Text style={styles.roleText}>{user.role.toUpperCase()}</Text>
         </View>
+
+        <TouchableOpacity
+          testID="profile-edit-btn"
+          style={styles.actionCard}
+          onPress={() => router.push('/edit-profile')}
+        >
+          <Ionicons name="person-circle-outline" size={24} color={COLORS.primary} />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.actionTitle}>Edit profile</Text>
+            <Text style={styles.actionSub}>Name, phone, address, photo</Text>
+          </View>
+          <Ionicons name="chevron-forward" size={20} color={COLORS.textMuted} />
+        </TouchableOpacity>
 
         {(user.role === 'staff' || user.role === 'admin') && (
           <TouchableOpacity

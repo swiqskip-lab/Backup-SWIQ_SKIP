@@ -39,6 +39,9 @@ class User(BaseModel):
     name: str
     role: str  # customer | staff | admin
     service_id: Optional[str] = None  # for staff: which service they manage
+    phone: str = ""
+    address: str = ""
+    photo: str = ""  # base64 data URL or URL
     created_at: datetime
 
 class RegisterIn(BaseModel):
@@ -47,6 +50,13 @@ class RegisterIn(BaseModel):
     name: str
     role: str = "customer"  # customer | staff | admin
     service_id: Optional[str] = None
+    phone: str = ""
+
+class ProfileUpdateIn(BaseModel):
+    name: Optional[str] = None
+    phone: Optional[str] = None
+    address: Optional[str] = None
+    photo: Optional[str] = None
 
 class LoginIn(BaseModel):
     email: EmailStr
@@ -68,7 +78,19 @@ class Service(BaseModel):
     status: str = "running"  # running | paused | closed
     location: str = ""
     client_code: str = ""
+    working_hours_start: str = "09:00"
+    working_hours_end: str = "18:00"
+    slot_minutes: int = 15
+    slot_capacity: int = 1
+    unavailable_dates: List[str] = Field(default_factory=list)  # ["2026-05-10", ...]
     created_at: datetime
+
+class AvailabilityUpdateIn(BaseModel):
+    working_hours_start: Optional[str] = None
+    working_hours_end: Optional[str] = None
+    slot_minutes: Optional[int] = None
+    slot_capacity: Optional[int] = None
+    unavailable_dates: Optional[List[str]] = None
 
 class ServiceCreate(BaseModel):
     name: str
@@ -84,18 +106,25 @@ class Appointment(BaseModel):
     service_id: str
     user_id: str
     user_name: str
-    status: str  # waiting | serving | done | cancelled | skipped
+    user_phone: str = ""
+    status: str  # waiting | serving | done | cancelled | skipped | scheduled
     position: int  # queue position (1-based, 0 if done/cancel)
     queue_number: int  # token number (sequential overall)
+    scheduled_date: Optional[str] = None  # "2026-05-10"
+    scheduled_time: Optional[str] = None  # "10:30"
     booked_at: datetime
     started_at: Optional[datetime] = None
     finished_at: Optional[datetime] = None
 
 class BookIn(BaseModel):
     service_id: str
+    scheduled_date: Optional[str] = None  # "YYYY-MM-DD" - optional future booking
+    scheduled_time: Optional[str] = None  # "HH:MM"
+    phone: str = ""
 
 class WalkInIn(BaseModel):
     name: str
+    phone: str = ""
 
 def gen_client_code(category: str) -> str:
     prefix = {"clinic": "CLN", "salon": "SLN", "generic": "SRV"}.get(category, "SRV")
@@ -225,6 +254,9 @@ async def register(body: RegisterIn):
         "name": body.name,
         "role": body.role,
         "service_id": body.service_id,
+        "phone": body.phone,
+        "address": "",
+        "photo": "",
         "password": hash_password(body.password),
         "created_at": datetime.now(timezone.utc),
     }
@@ -245,6 +277,14 @@ async def login(body: LoginIn):
 @api_router.get("/auth/me", response_model=User)
 async def me(user: User = Depends(get_current_user)):
     return user
+
+@api_router.put("/auth/me", response_model=User)
+async def update_me(body: ProfileUpdateIn, user: User = Depends(get_current_user)):
+    update = {k: v for k, v in body.dict().items() if v is not None}
+    if update:
+        await db.users.update_one({"user_id": user.user_id}, {"$set": update})
+    doc = await db.users.find_one({"user_id": user.user_id}, {"_id": 0, "password": 0})
+    return User(**doc)
 
 # ============ SERVICE ROUTES ============
 @api_router.get("/services", response_model=List[Service])
@@ -298,6 +338,61 @@ async def update_status(service_id: str, body: StatusUpdateIn, user: User = Depe
     await broadcast_queue(service_id)
     return Service(**res)
 
+@api_router.post("/services/{service_id}/availability", response_model=Service)
+async def update_availability(service_id: str, body: AvailabilityUpdateIn, user: User = Depends(require_staff)):
+    update = {k: v for k, v in body.dict().items() if v is not None}
+    if not update:
+        raise HTTPException(400, "Nothing to update")
+    res = await db.services.find_one_and_update(
+        {"service_id": service_id},
+        {"$set": update},
+        projection={"_id": 0},
+        return_document=True,
+    )
+    if not res:
+        raise HTTPException(404, "Service not found")
+    return Service(**res)
+
+@api_router.get("/services/{service_id}/slots")
+async def get_slots(service_id: str, date: str):
+    """Get available time slots for a given date (YYYY-MM-DD)."""
+    service = await db.services.find_one({"service_id": service_id}, {"_id": 0})
+    if not service:
+        raise HTTPException(404, "Service not found")
+    unavailable = service.get("unavailable_dates", [])
+    if date in unavailable:
+        return {"date": date, "available": False, "reason": "Marked unavailable", "slots": []}
+    # Generate slots between working_hours_start and working_hours_end
+    start = service.get("working_hours_start", "09:00")
+    end = service.get("working_hours_end", "18:00")
+    step = service.get("slot_minutes", 15)
+    capacity = service.get("slot_capacity", 1)
+    sh, sm = map(int, start.split(":"))
+    eh, em = map(int, end.split(":"))
+    start_min = sh * 60 + sm
+    end_min = eh * 60 + em
+    slot_times = []
+    cur = start_min
+    while cur + step <= end_min:
+        slot_times.append(f"{cur // 60:02d}:{cur % 60:02d}")
+        cur += step
+    # Count existing bookings per slot for this date
+    bookings = await db.appointments.find({
+        "service_id": service_id,
+        "scheduled_date": date,
+        "status": {"$in": ["scheduled", "waiting", "serving"]},
+    }, {"_id": 0, "scheduled_time": 1}).to_list(1000)
+    counts = {}
+    for b in bookings:
+        t = b.get("scheduled_time")
+        if t:
+            counts[t] = counts.get(t, 0) + 1
+    slots = [
+        {"time": t, "booked": counts.get(t, 0), "capacity": capacity, "available": counts.get(t, 0) < capacity}
+        for t in slot_times
+    ]
+    return {"date": date, "available": True, "slots": slots, "capacity": capacity}
+
 @api_router.get("/services/{service_id}/queue")
 async def get_queue(service_id: str):
     return await build_queue_snapshot(service_id)
@@ -325,14 +420,22 @@ async def book(body: BookIn, user: User = Depends(get_current_user)):
         "booked_at": {"$gte": today_start},
     })
     appt_id = f"appt_{uuid.uuid4().hex[:10]}"
+    is_scheduled = bool(body.scheduled_date and body.scheduled_time)
+    status = "scheduled" if is_scheduled else "waiting"
+    # Update profile phone if provided
+    if body.phone and not user.phone:
+        await db.users.update_one({"user_id": user.user_id}, {"$set": {"phone": body.phone}})
     doc = {
         "appointment_id": appt_id,
         "service_id": body.service_id,
         "user_id": user.user_id,
         "user_name": user.name,
-        "status": "waiting",
+        "user_phone": body.phone or user.phone or "",
+        "status": status,
         "position": 0,
         "queue_number": token_count + 1,
+        "scheduled_date": body.scheduled_date,
+        "scheduled_time": body.scheduled_time,
         "booked_at": datetime.now(timezone.utc),
         "started_at": None,
         "finished_at": None,
@@ -440,9 +543,12 @@ async def add_walkin(service_id: str, body: WalkInIn, user: User = Depends(requi
         "service_id": service_id,
         "user_id": walkin_user_id,
         "user_name": body.name + " (walk-in)",
+        "user_phone": body.phone or "",
         "status": "waiting",
         "position": 0,
         "queue_number": token_count + 1,
+        "scheduled_date": None,
+        "scheduled_time": None,
         "booked_at": datetime.now(timezone.utc),
         "started_at": None,
         "finished_at": None,

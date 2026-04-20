@@ -8,6 +8,12 @@ A live appointment tracking mobile app showing users their real-time position in
 2. **Real-time delay updates** — service status (running / paused / closed) pushed instantly to all subscribers
 3. **Doctor/service running status** — staff can flip their service status at any time
 4. **Estimated waiting time** — auto-computed from position × avg_minutes_per_person, re-sent on every queue change
+5. **Provider code (unique per service)** — short human-readable code (e.g. `CLNEBA7`, `SLNE024`). Customers can enter the code on Discover → instant navigate → book. Service detail shows code + QR + copy-to-clipboard.
+6. **Manual queue management (walk-ins)** — staff can add walk-in customers (not using the app) via an "Add walk-in" modal. Walk-ins count in the live queue so every other customer's position/ETA auto-updates.
+
+## Key Endpoints (new in iter-2)
+- GET /api/services/by-code/{code} — lookup by client_code
+- POST /api/services/{id}/walk-in — staff-only, body {name}
 
 ## Roles
 - **Customer** — browse services, join a queue, view live position, cancel

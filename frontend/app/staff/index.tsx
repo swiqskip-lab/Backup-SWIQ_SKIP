@@ -40,6 +40,7 @@ export default function StaffDashboard() {
   const [slotEditorDate, setSlotEditorDate] = useState<string | null>(null);
   const [slotEditorSlots, setSlotEditorSlots] = useState<any[]>([]);
   const [stats, setStats] = useState<any>(null);
+  const [bookingFilter, setBookingFilter] = useState<string>('all');
   const wsRef = useRef<WebSocket | null>(null);
 
   const loadServices = useCallback(async () => {
@@ -71,9 +72,24 @@ export default function StaffDashboard() {
 
   const callNext = async () => {
     if (!selected) return;
+    if (snap?.status && snap.status !== 'running') {
+      Alert.alert('Service not running', 'Set status to "Running" before calling the next patient.');
+      return;
+    }
+    const waitingNow = (snap?.queue || []).filter((a: any) => a.status === 'waiting');
+    const nowServing = snap?.now_serving;
+    if (!nowServing && waitingNow.length === 0) {
+      Alert.alert('Empty queue', 'There is nobody waiting.');
+      return;
+    }
     setWorking(true);
     try {
-      await apiRequest(`/services/${selected}/call-next`, { method: 'POST' }, token);
+      const res = await apiRequest(`/services/${selected}/call-next`, { method: 'POST' }, token);
+      if (!res?.next) {
+        Alert.alert('Queue finished', 'No more patients in the queue.');
+      }
+      // refresh bookings + stats too
+      loadBookings();
     } catch (e: any) {
       Alert.alert('Error', e.message);
     } finally {
@@ -302,19 +318,36 @@ export default function StaffDashboard() {
         ) : null}
 
         <View style={styles.statusSwitcher}>
-          {(['running', 'paused', 'closed'] as const).map((s) => (
-            <TouchableOpacity
-              key={s}
-              testID={`staff-status-${s}`}
-              onPress={() => toggleStatus(s)}
-              disabled={working}
-              style={[styles.statusBtn, snap?.status === s && styles.statusBtnActive]}
-            >
-              <Text style={[styles.statusBtnText, snap?.status === s && styles.statusBtnTextActive]}>
-                {s}
-              </Text>
-            </TouchableOpacity>
-          ))}
+          {(['running', 'paused', 'closed'] as const).map((s) => {
+            const COLOR_MAP: Record<string, string> = {
+              running: COLORS.statusRunning,  // green
+              paused: COLORS.statusPaused,    // orange
+              closed: COLORS.statusDelayed,   // red
+            };
+            const LABELS: Record<string, string> = {
+              running: 'Online',
+              paused: 'Paused',
+              closed: 'Offline',
+            };
+            const active = snap?.status === s;
+            return (
+              <TouchableOpacity
+                key={s}
+                testID={`staff-status-${s}`}
+                onPress={() => toggleStatus(s)}
+                disabled={working}
+                style={[
+                  styles.statusBtn,
+                  active && { backgroundColor: COLOR_MAP[s] },
+                ]}
+              >
+                <View style={[styles.statusDot, { backgroundColor: active ? '#fff' : COLOR_MAP[s] }]} />
+                <Text style={[styles.statusBtnText, active && { color: '#fff' }]}>
+                  {LABELS[s]}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
         </View>
 
         <View style={styles.nowCard}>
@@ -363,22 +396,38 @@ export default function StaffDashboard() {
         <Text style={styles.sectionTitle}>BOOKINGS · {bookingsDate}</Text>
         {stats ? (
           <View style={styles.statsRow} testID="staff-stats-card">
-            <View style={[styles.statBox, { backgroundColor: COLORS.statusRunningBg }]}>
+            <TouchableOpacity
+              testID="staff-stat-attended"
+              onPress={() => setBookingFilter(bookingFilter === 'done' ? 'all' : 'done')}
+              style={[styles.statBox, { backgroundColor: COLORS.statusRunningBg }, bookingFilter === 'done' && styles.statBoxActive]}
+            >
               <Text style={[styles.statNum, { color: COLORS.statusRunning }]}>{stats.attended || 0}</Text>
               <Text style={styles.statLbl}>Attended</Text>
-            </View>
-            <View style={[styles.statBox, { backgroundColor: COLORS.statusPausedBg }]}>
+            </TouchableOpacity>
+            <TouchableOpacity
+              testID="staff-stat-left"
+              onPress={() => setBookingFilter(bookingFilter === 'skipped' ? 'all' : 'skipped')}
+              style={[styles.statBox, { backgroundColor: COLORS.statusPausedBg }, bookingFilter === 'skipped' && styles.statBoxActive]}
+            >
               <Text style={[styles.statNum, { color: COLORS.statusPaused }]}>{stats.skipped || 0}</Text>
               <Text style={styles.statLbl}>Left</Text>
-            </View>
-            <View style={[styles.statBox, { backgroundColor: COLORS.statusDelayedBg }]}>
+            </TouchableOpacity>
+            <TouchableOpacity
+              testID="staff-stat-cancelled"
+              onPress={() => setBookingFilter(bookingFilter === 'cancelled' ? 'all' : 'cancelled')}
+              style={[styles.statBox, { backgroundColor: COLORS.statusDelayedBg }, bookingFilter === 'cancelled' && styles.statBoxActive]}
+            >
               <Text style={[styles.statNum, { color: COLORS.statusDelayed }]}>{(stats.cancelled_by_customer || 0) + (stats.cancelled_by_staff || 0)}</Text>
               <Text style={styles.statLbl}>Cancelled</Text>
-            </View>
-            <View style={[styles.statBox, { backgroundColor: COLORS.surfaceMuted }]}>
+            </TouchableOpacity>
+            <TouchableOpacity
+              testID="staff-stat-total"
+              onPress={() => setBookingFilter('all')}
+              style={[styles.statBox, { backgroundColor: COLORS.surfaceMuted }, bookingFilter === 'all' && styles.statBoxActive]}
+            >
               <Text style={[styles.statNum, { color: COLORS.primary }]}>{stats.total || 0}</Text>
               <Text style={styles.statLbl}>Total</Text>
-            </View>
+            </TouchableOpacity>
           </View>
         ) : null}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, marginBottom: 8 }}>
@@ -406,7 +455,7 @@ export default function StaffDashboard() {
         {bookings.length === 0 ? (
           <View style={styles.emptyBox}><Text style={styles.emptyText}>No appointments on this day</Text></View>
         ) : (
-          bookings.map((a: any) => (
+          (bookingFilter === 'all' ? bookings : bookings.filter((a: any) => a.status === bookingFilter)).map((a: any) => (
             <TouchableOpacity
               key={a.appointment_id}
               testID={`staff-booking-${a.appointment_id}`}
@@ -421,6 +470,14 @@ export default function StaffDashboard() {
                 <Text style={styles.bookingMeta}>
                   {a.user_phone ? a.user_phone + ' · ' : ''}Token #{a.queue_number} · {a.status}
                 </Text>
+                {a.status === 'cancelled' && a.cancellation_reason ? (
+                  <Text style={styles.bookingReason} numberOfLines={2}>
+                    ✕ {a.cancellation_reason}{a.cancelled_by ? ` (by ${a.cancelled_by})` : ''}
+                  </Text>
+                ) : null}
+                {a.rescheduled_from ? (
+                  <Text style={styles.bookingResched}>↩︎ From {a.rescheduled_from}</Text>
+                ) : null}
               </View>
               <Ionicons name="chevron-forward" size={18} color={COLORS.textMuted} />
             </TouchableOpacity>
@@ -673,10 +730,11 @@ const styles = StyleSheet.create({
     padding: 4, backgroundColor: COLORS.surfaceMuted,
     borderRadius: RADIUS.pill,
   },
-  statusBtn: { flex: 1, alignItems: 'center', paddingVertical: 10, borderRadius: RADIUS.pill },
+  statusBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 10, borderRadius: RADIUS.pill },
   statusBtnActive: { backgroundColor: COLORS.primary },
-  statusBtnText: { color: COLORS.textMuted, fontSize: 13, textTransform: 'capitalize', fontWeight: '500' },
+  statusBtnText: { color: COLORS.textMuted, fontSize: 13, fontWeight: '600' },
   statusBtnTextActive: { color: '#fff' },
+  statusDot: { width: 8, height: 8, borderRadius: 4 },
   nowCard: {
     backgroundColor: COLORS.surface,
     borderRadius: RADIUS.card, borderWidth: 1, borderColor: COLORS.border,
@@ -800,4 +858,7 @@ const styles = StyleSheet.create({
   statBox: { flex: 1, padding: SPACING.sm, borderRadius: RADIUS.input, alignItems: 'center' },
   statNum: { fontSize: 22, fontWeight: '800' },
   statLbl: { fontSize: 10, color: COLORS.textMuted, letterSpacing: 1, marginTop: 2 },
+  statBoxActive: { borderWidth: 2, borderColor: COLORS.primary },
+  bookingReason: { fontSize: 11, color: COLORS.statusDelayed, marginTop: 3, fontStyle: 'italic' },
+  bookingResched: { fontSize: 10, color: COLORS.statusPaused, marginTop: 2 },
 });

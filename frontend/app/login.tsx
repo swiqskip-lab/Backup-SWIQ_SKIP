@@ -9,6 +9,7 @@ import {
   Platform,
   ScrollView,
   ActivityIndicator,
+  Image,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, Link } from 'expo-router';
@@ -44,8 +45,12 @@ export default function Login() {
       >
         <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
           <View style={styles.header}>
-            <Text style={styles.brand} testID="login-brand">QueueLive</Text>
-            <Text style={styles.subtitle}>Your place in line, in real time.</Text>
+            <Image
+              source={{ uri: 'https://customer-assets.emergentagent.com/job_wait-status-live/artifacts/jv0eekfk_ChatGPT%20Image%20Apr%2020%2C%202026%2C%2006_30_11%20PM.png' }}
+              style={styles.brandLogo}
+              resizeMode="contain"
+            />
+            <Text style={styles.subtitle}>Skip the wait · Your live queue, anywhere.</Text>
           </View>
 
           <View style={styles.card}>
@@ -110,7 +115,7 @@ const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: COLORS.background },
   container: { padding: SPACING.lg, gap: SPACING.lg, flexGrow: 1, justifyContent: 'center' },
   header: { alignItems: 'flex-start', gap: SPACING.xs, marginBottom: SPACING.md },
-  brand: { fontSize: 36, fontWeight: '300', color: COLORS.primary, letterSpacing: -1 },
+  brandLogo: { width: 140, height: 64, marginLeft: -10 },
   subtitle: { fontSize: 16, color: COLORS.textMuted },
   card: {
     backgroundColor: COLORS.surface,

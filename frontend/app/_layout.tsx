@@ -13,6 +13,8 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
     if (loading) return;
     const inAuthGroup = segments[0] === 'login' || segments[0] === 'register';
+    const onSplash = segments[0] === 'splash';
+    if (onSplash) return; // splash manages its own navigation
     if (!user && !inAuthGroup) {
       router.replace('/login');
     } else if (user && inAuthGroup) {
@@ -20,7 +22,8 @@ function AuthGate({ children }: { children: React.ReactNode }) {
     }
   }, [user, loading, segments]);
 
-  if (loading) {
+  // Splash has its own background; don't show the loader overlay while on splash
+  if (loading && segments[0] !== 'splash') {
     return (
       <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.background }}>
         <ActivityIndicator size="large" color={COLORS.primary} />
@@ -36,6 +39,7 @@ export default function RootLayout() {
       <AuthProvider>
         <AuthGate>
           <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: COLORS.background } }}>
+            <Stack.Screen name="splash" options={{ animation: 'fade' }} />
             <Stack.Screen name="(tabs)" />
             <Stack.Screen name="login" />
             <Stack.Screen name="register" />

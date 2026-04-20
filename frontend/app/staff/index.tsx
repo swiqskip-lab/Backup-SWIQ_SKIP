@@ -7,10 +7,15 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   Alert,
+  Modal,
+  TextInput,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import * as Clipboard from 'expo-clipboard';
 import { apiRequest, BACKEND, useAuth } from '../../auth';
 import { COLORS, SPACING, RADIUS } from '../../theme';
 
@@ -87,6 +92,25 @@ export default function StaffDashboard() {
     } catch (e: any) {
       Alert.alert('Error', e.message);
     }
+  };
+
+  const addWalkIn = async () => {
+    if (!selected || !walkInName.trim()) return;
+    try {
+      await apiRequest(`/services/${selected}/walk-in`, {
+        method: 'POST',
+        body: JSON.stringify({ name: walkInName.trim() }),
+      }, token);
+      setWalkInName('');
+      setWalkInModal(false);
+    } catch (e: any) {
+      Alert.alert('Error', e.message);
+    }
+  };
+
+  const copyCode = async (code: string) => {
+    await Clipboard.setStringAsync(code);
+    Alert.alert('Copied', `Provider code ${code} copied`);
   };
 
   if (loading) {

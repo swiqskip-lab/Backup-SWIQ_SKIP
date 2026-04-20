@@ -110,6 +110,31 @@ export default function ServiceDetail() {
           <Text style={styles.title}>{service.name}</Text>
           <Text style={styles.provider}>with {service.provider_name}</Text>
           <Text style={styles.location}>{service.location}</Text>
+
+          {service.client_code ? (
+            <View style={styles.codeCard}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.codeLabel}>PROVIDER CODE</Text>
+                <Text style={styles.codeValue} testID="service-client-code">{service.client_code}</Text>
+                <Text style={styles.codeHint}>Share so others can book instantly</Text>
+              </View>
+              <Image
+                source={{ uri: `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(service.client_code)}` }}
+                style={styles.qr}
+              />
+              <TouchableOpacity
+                testID="service-copy-code"
+                style={styles.copyBtn}
+                onPress={async () => {
+                  await Clipboard.setStringAsync(service.client_code);
+                  Alert.alert('Copied', `Code ${service.client_code} copied to clipboard`);
+                }}
+              >
+                <Ionicons name="copy-outline" size={18} color={COLORS.primary} />
+              </TouchableOpacity>
+            </View>
+          ) : null}
+
           <Text style={styles.desc}>{service.description}</Text>
 
           <View style={styles.statRow}>
@@ -206,12 +231,4 @@ const styles = StyleSheet.create({
     alignItems: 'center', justifyContent: 'center',
     backgroundColor: COLORS.surface,
   },
-});
-11, color: COLORS.textMuted, letterSpacing: 1.5, fontWeight: '700' },
-  nsValue: { fontSize: 15, fontWeight: '600', color: COLORS.accent },
-  bookBtn: {
-    backgroundColor: COLORS.primary, borderRadius: RADIUS.pill,
-    paddingVertical: 16, alignItems: 'center', marginTop: SPACING.lg,
-  },
-  bookBtnText: { color: '#fff', fontSize: 16, fontWeight: '600' },
 });

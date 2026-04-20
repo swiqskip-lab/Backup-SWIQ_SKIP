@@ -1,0 +1,36 @@
+{
+  "summary": "Iteration 3 retest — all 4 iter-2 fixes verified. Backend pytest 9/9 still PASS (test_iter2_features.py). Frontend now bundles cleanly (no red screen on any route). Customer flow works end-to-end: Discover shows provider-code input + Go button, service cards render client_code tag (CLNEBA7), valid code navigates to /service/svc_demo_clinic, detail page renders PROVIDER CODE label, the code value, QR image (api.qrserver.com), and copy button. Staff flow works end-to-end: doctor login → /staff shows CLNEBA7 pill below provider name, Add walk-in button opens modal with name input + submit, submitting a TEST_Walkin_* name closes the modal and the new entry appears in WAITING list in real time via WebSocket.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "service/[id].tsx + discover code entry", "issues": ["Alert.alert(...) for 'Copied' and 'Invalid code' did not produce a visible toast on the web preview (no window.alert, no DOM modal). This is a known React-Native-Web limitation (Alert.alert is effectively a no-op on web in recent RN-Web). Core logic still runs (copy button click triggers Clipboard.setStringAsync with no error; invalid-code branch executes). On native iOS/Android builds this will show correctly. Consider a cross-platform toast (e.g., a transient in-app banner) if web UX feedback is important."]}
+    ],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter2_features.py",
+    "/app/backend/tests/test_queuelive.py",
+    "/app/test_reports/pytest/pytest_iter2_retest.xml"
+  ],
+  "action_items": [
+    "OPTIONAL — Replace Alert.alert('Copied'/'Invalid code', ...) with a small in-app toast component so the web preview also shows feedback; alerts work on native builds but are silent on RN-Web.",
+    "OPTIONAL — Minor dependency drift reported by Expo: @react-native-async-storage/async-storage is 3.0.2 (expected 2.2.0) and expo-clipboard is 55.0.13 (expected ~8.0.8). Not blocking current functionality but could be aligned with `npx expo install --check`."
+  ],
+  "critical_code_review_comments": [
+    "Iter-2 feature completeness verified: client_code list/byCode/walkin endpoints (backend), discover code entry + service-card tag, service-detail QR/copy, staff dashboard code pill, staff walk-in modal + handler all present and functioning.",
+    "service/[id].tsx no longer has the stray trailing garbage from iter-2 (file correctly ends at the StyleSheet `});`).",
+    "staff/index.tsx now imports Modal / TextInput / KeyboardAvoidingView / Platform from react-native and Clipboard from expo-clipboard; addWalkIn and copyCode handlers are implemented correctly."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "100% (9/9 iter-2 tests)", "frontend": "100% of iter-2 flows — 1 minor platform-limitation note on Alert.alert/web"},
+  "seed_data_creation": "Test created one TEST_Walkin_<timestamp> walk-in appointment on svc_demo_clinic during UI verification; it remains in the queue. Staff can skip/complete it or it is cleared on next DB reset.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "All iter-2 features are now live and working on the preview URL. Demo clinic code is currently CLNEBA7 (regenerates on DB reset — always fetch live via GET /api/services and use services[0].client_code). Only outstanding note is that Alert.alert toasts silently disappear on RN-Web; on real devices they render normally.",
+  "rca_of_issue": "N/A — all previously reported iter-2 bugs are fixed and verified end-to-end."
+}

@@ -22,6 +22,8 @@ export default function StaffDashboard() {
   const [snap, setSnap] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [working, setWorking] = useState(false);
+  const [walkInModal, setWalkInModal] = useState(false);
+  const [walkInName, setWalkInName] = useState('');
   const wsRef = useRef<WebSocket | null>(null);
 
   const loadServices = useCallback(async () => {
@@ -131,6 +133,19 @@ export default function StaffDashboard() {
         <Text style={styles.serviceName}>{service?.name}</Text>
         <Text style={styles.providerName}>{service?.provider_name}</Text>
 
+        {service?.client_code ? (
+          <TouchableOpacity
+            testID="staff-provider-code"
+            style={styles.codeRow}
+            onPress={() => copyCode(service.client_code)}
+          >
+            <Ionicons name="key" size={14} color={COLORS.accent} />
+            <Text style={styles.codeRowText}>{service.client_code}</Text>
+            <Text style={styles.codeRowHint}>Tap to copy · share with visitors</Text>
+            <Ionicons name="copy-outline" size={14} color={COLORS.textMuted} />
+          </TouchableOpacity>
+        ) : null}
+
         <View style={styles.statusSwitcher}>
           {(['running', 'paused', 'closed'] as const).map((s) => (
             <TouchableOpacity
@@ -190,9 +205,19 @@ export default function StaffDashboard() {
           </View>
         </View>
 
-        <Text style={styles.sectionTitle}>
-          WAITING ({waiting.length})
-        </Text>
+        <View style={styles.waitingHeader}>
+          <Text style={styles.sectionTitle}>
+            WAITING ({waiting.length})
+          </Text>
+          <TouchableOpacity
+            testID="staff-walkin-btn"
+            style={styles.walkInBtn}
+            onPress={() => setWalkInModal(true)}
+          >
+            <Ionicons name="person-add-outline" size={14} color={COLORS.primary} />
+            <Text style={styles.walkInText}>Add walk-in</Text>
+          </TouchableOpacity>
+        </View>
         {waiting.length === 0 ? (
           <View style={styles.emptyBox}><Text style={styles.emptyText}>Queue is empty</Text></View>
         ) : (
@@ -214,6 +239,57 @@ export default function StaffDashboard() {
           ))
         )}
       </ScrollView>
+
+      <Modal
+        visible={walkInModal}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setWalkInModal(false)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={styles.modalRoot}
+        >
+          <TouchableOpacity
+            style={styles.modalBackdrop}
+            activeOpacity={1}
+            onPress={() => setWalkInModal(false)}
+          />
+          <View style={styles.modalCard}>
+            <View style={styles.modalHandle} />
+            <Text style={styles.modalTitle}>Add walk-in customer</Text>
+            <Text style={styles.modalSub}>
+              Manually add someone who isn&apos;t using the app. They&apos;ll get the next token.
+            </Text>
+            <TextInput
+              testID="staff-walkin-name-input"
+              autoFocus
+              value={walkInName}
+              onChangeText={setWalkInName}
+              placeholder="Customer name"
+              placeholderTextColor={COLORS.textMuted}
+              style={styles.modalInput}
+              onSubmitEditing={addWalkIn}
+            />
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={styles.modalCancel}
+                onPress={() => { setWalkInModal(false); setWalkInName(''); }}
+              >
+                <Text style={styles.modalCancelText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                testID="staff-walkin-submit"
+                style={[styles.modalConfirm, !walkInName.trim() && { opacity: 0.5 }]}
+                onPress={addWalkIn}
+                disabled={!walkInName.trim()}
+              >
+                <Text style={styles.modalConfirmText}>Add to queue</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -268,4 +344,47 @@ const styles = StyleSheet.create({
   skipSmall: { padding: 8 },
   emptyBox: { padding: SPACING.lg, alignItems: 'center' },
   emptyText: { color: COLORS.textMuted },
+  codeRow: {
+    flexDirection: 'row', alignItems: 'center', gap: 8,
+    padding: SPACING.sm, paddingHorizontal: SPACING.md,
+    backgroundColor: COLORS.surfaceMuted, borderRadius: RADIUS.pill,
+    alignSelf: 'flex-start',
+  },
+  codeRowText: { fontSize: 14, fontWeight: '700', color: COLORS.primary, letterSpacing: 1.5 },
+  codeRowHint: { fontSize: 11, color: COLORS.textMuted, marginLeft: 6 },
+  waitingHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: SPACING.md },
+  walkInBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: 6,
+    paddingHorizontal: SPACING.md, paddingVertical: 8,
+    borderRadius: RADIUS.pill, borderWidth: 1, borderColor: COLORS.border,
+    backgroundColor: COLORS.surface,
+  },
+  walkInText: { color: COLORS.primary, fontSize: 12, fontWeight: '600' },
+  modalRoot: { flex: 1, justifyContent: 'flex-end' },
+  modalBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.4)' },
+  modalCard: {
+    backgroundColor: COLORS.surface,
+    borderTopLeftRadius: 28, borderTopRightRadius: 28,
+    padding: SPACING.lg, paddingBottom: SPACING.xl,
+    gap: SPACING.sm,
+  },
+  modalHandle: { width: 40, height: 4, borderRadius: 2, backgroundColor: COLORS.border, alignSelf: 'center', marginBottom: SPACING.sm },
+  modalTitle: { fontSize: 20, fontWeight: '600', color: COLORS.primary },
+  modalSub: { fontSize: 13, color: COLORS.textMuted, marginBottom: SPACING.sm },
+  modalInput: {
+    borderWidth: 1, borderColor: COLORS.border, borderRadius: RADIUS.input,
+    padding: SPACING.md, fontSize: 16, color: COLORS.textMain,
+    backgroundColor: COLORS.surface,
+  },
+  modalActions: { flexDirection: 'row', gap: SPACING.sm, marginTop: SPACING.md },
+  modalCancel: {
+    flex: 1, paddingVertical: 14, alignItems: 'center',
+    borderRadius: RADIUS.pill, backgroundColor: COLORS.surfaceMuted,
+  },
+  modalCancelText: { color: COLORS.textMain, fontWeight: '500' },
+  modalConfirm: {
+    flex: 2, paddingVertical: 14, alignItems: 'center',
+    borderRadius: RADIUS.pill, backgroundColor: COLORS.primary,
+  },
+  modalConfirmText: { color: '#fff', fontWeight: '600' },
 });

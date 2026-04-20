@@ -40,7 +40,6 @@ export default function RootLayout() {
             <Stack.Screen name="login" />
             <Stack.Screen name="register" />
             <Stack.Screen name="service/[id]" options={{ presentation: 'card' }} />
-            <Stack.Screen name="staff" />
           </Stack>
         </AuthGate>
       </AuthProvider>

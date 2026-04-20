@@ -1,0 +1,55 @@
+{
+  "summary": "Iteration 2 review. Backend (new features) 9/9 PASS — client_code on list, by-code lookup (valid/case-insensitive/404), walk-in (403 for customer, 401 no-auth, creates appointment with '(walk-in)' suffix + walkin_ user_id + incrementing queue_number, WS broadcast on walk-in). Frontend completely BROKEN — Metro bundle fails with SyntaxError in app/service/[id].tsx line 210 (stray/duplicated code after StyleSheet.create close). App shows red-screen 'Server Error' on every route. staff/index.tsx is also unfinished: missing imports and handler definitions (walk-in modal and copy-code cannot possibly work). Service-detail client_code/QR/copy UI is not rendered (styles defined, JSX never added). Frontend UI testing stopped at bundler crash per protocol.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "startup", "issue": "Pre-existing harmless bcrypt/__about__ warning from passlib in backend.err.log (iter-1 carryover)."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "app/service/[id].tsx", "issue": "Red-screen / Metro SyntaxError at line 210:9 — after the closing `});` of StyleSheet.create (line 209), the file has orphaned/duplicated garbage: `11, color: COLORS.textMuted, letterSpacing: 1.5, ...` followed by a second copy of nsValue/bookBtn/bookBtnText and a second `});`. This breaks the ENTIRE APP bundle — customer tabs, staff, login all show 'Server Error'. Main agent must delete lines 210–217 so the file ends at line 209 with `});`.", "testID": "n/a", "priority": "CRITICAL"},
+      {"component": "app/service/[id].tsx", "issue": "client_code + QR code image + copy button UI is NOT rendered. Styles codeCard/codeLabel/codeValue/codeHint/qr/copyBtn are defined in StyleSheet but never used in the JSX. Required feature per spec ('Service detail page shows client_code prominently with QR code image and a copy button') is missing.", "testID": "service-client-code / service-qr / service-copy-code-btn (none exist)", "priority": "HIGH"},
+      {"component": "app/staff/index.tsx", "issue": "Missing imports: `Modal`, `KeyboardAvoidingView`, `Platform`, `TextInput` are used in JSX (walk-in modal) but NOT imported from 'react-native'. Also `Clipboard` from 'expo-clipboard' is not imported despite `copyCode(service.client_code)` being called.", "testID": "staff-walkin-btn / staff-walkin-name-input / staff-walkin-submit / staff-provider-code", "priority": "CRITICAL"},
+      {"component": "app/staff/index.tsx", "issue": "Functions `copyCode` and `addWalkIn` are referenced in onPress/onSubmitEditing handlers but are NEVER defined. `addWalkIn` must POST /api/services/{id}/walk-in with {name: walkInName.trim()}, then reset state and close modal. `copyCode` must call Clipboard.setStringAsync and show a toast/Alert.", "testID": "staff-walkin-submit / staff-provider-code", "priority": "CRITICAL"}
+    ],
+    "integration_issues": [
+      {"flow": "Customer enters code on Discover → navigate to service detail", "issue": "Cannot be tested end-to-end because bundle is broken. Code-input submit logic in (tabs)/index.tsx looks correct (calls /services/by-code/{code} and navigates). Backend verified working via pytest.", "affected_testIDs": ["discover-code-input", "discover-code-submit"]},
+      {"flow": "Staff adds walk-in → queue updates via WebSocket", "issue": "Blocked by missing handler + missing imports in staff/index.tsx. Backend WS broadcast verified via pytest.", "affected_testIDs": ["staff-walkin-btn", "staff-walkin-name-input", "staff-walkin-submit"]}
+    ],
+    "design_issues": [],
+    "react_native_issues": [
+      {"component": "app/service/[id].tsx", "issue": "Duplicate `bookBtn` / `bookBtnText` / `nsValue` style keys at end of file (dead code after the first `});`). Also references `Clipboard` import from 'expo-clipboard' but neither uses it nor renders copy button."}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter2_features.py",
+    "/app/backend/tests/test_queuelive.py",
+    "/app/test_reports/pytest/pytest_iter2.xml"
+  ],
+  "action_items": [
+    "CRITICAL — Fix app/service/[id].tsx: delete lines 210 to end so file ends with the single `});` on line 209. Bundle will not compile otherwise; NO screen in the app works right now.",
+    "HIGH — Implement client_code UI in app/service/[id].tsx: render a `codeCard` View containing the client_code text (testID=\"service-client-code\"), a QR image (Image source={{uri: `https://api.qrserver.com/v1/create-qr-code/?data=${code}&size=200x200`}} testID=\"service-qr\"), and a copy button (TouchableOpacity testID=\"service-copy-code-btn\" onPress calling Clipboard.setStringAsync). Styles already exist.",
+    "CRITICAL — Fix app/staff/index.tsx imports: add `Modal, KeyboardAvoidingView, Platform, TextInput` to the react-native import list and `import * as Clipboard from 'expo-clipboard'`.",
+    "CRITICAL — Implement missing handlers in app/staff/index.tsx: `const addWalkIn = async () => { POST /services/{selected}/walk-in {name}, then close modal + clear name }` and `const copyCode = async (c) => { await Clipboard.setStringAsync(c); Alert.alert('Copied', c); }`.",
+    "After main agent applies above 4 fixes, re-run backend pytest (should stay 9/9) and run Playwright UI tests for: discover-code-input → valid code CLNEBA7 → navigate; invalid code → alert; service-copy-code-btn works; staff-walkin-btn opens modal → submit → appointment appears in waiting list via WS."
+  ],
+  "critical_code_review_comments": [
+    "service/[id].tsx trailing lines 210–217 are clearly leftover from a bad merge/edit — the original closing `});` was duplicated and prefixed by garbage. Treat file tail with care.",
+    "staff/index.tsx references `addWalkIn` / `copyCode` in onPress but they are never declared in the component body — TS/ESLint would have caught this; recommend main agent run `yarn tsc --noEmit` or enable strict mode.",
+    "Feature parity with problem statement: Discover code input + service-card tag ARE implemented; service-detail QR/copy + staff walk-in handlers + copy-code handler are MISSING.",
+    "Optional: build QR URL server-side or via a helper to avoid duplication in UI."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter2_features.py"
+  ],
+  "success_rate": {
+    "backend": "100% (9/9 new iter-2 tests; existing test_queuelive.py expected to still be 23/23)",
+    "frontend": "0% — bundle does not compile, no screen renders. Cannot test any UI flow."
+  },
+  "seed_data_creation": "None new. Tests create TEST_ walk-ins and clean them up via skip.",
+  "retest_needed": true,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Backend iter-2 endpoints are SOLID. The moment frontend bundler error is fixed and walk-in/copy handlers are added to staff/index.tsx, do a full Playwright sweep: (1) login demo@queuelive.com, discover-code-input with CLNEBA7 (or whatever the live clinic code is — fetch via GET /api/services first) → service detail. (2) invalid code 'FAKE123' → alert. (3) verify service-client-code + service-qr visible. (4) login doctor@queuelive.com → Profile → Staff Dashboard → staff-walkin-btn → staff-walkin-name-input='TEST_Walkin' → staff-walkin-submit → new entry appears in WAITING list (WS-driven). (5) verify staff-provider-code tap-to-copy. Demo clinic code currently CLNEBA7 but regenerates; always read live.",
+  "rca_of_issue": "Two root causes. (A) service/[id].tsx: bad file-edit left duplicated tail after StyleSheet close — Metro SyntaxError 'Missing semicolon (210:9)'. Reproduce: open URL, any route → red screen with stack pointing to that file. Mitigation: delete lines 210 through EOF, leave single `});` closing StyleSheet. (B) staff/index.tsx walk-in feature incomplete: author added JSX (Modal + TextInput + submit button) but never added the four missing named imports from react-native (+ expo-clipboard) and never defined `addWalkIn` / `copyCode` functions. Reproduce (once A fixed): navigate to /staff → red screen 'Modal is not defined' or similar. Mitigation: add imports and handler implementations per action items."
+}

@@ -12,6 +12,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import * as Clipboard from 'expo-clipboard';
 import { apiRequest, BACKEND, useAuth } from '../../auth';
 import { COLORS, SPACING, RADIUS } from '../../theme';
 
@@ -183,6 +184,30 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.input, marginTop: SPACING.md,
   },
   nsLabel: { fontSize: 11, color: COLORS.textMuted, letterSpacing: 1.5, fontWeight: '700' },
+  nsValue: { fontSize: 15, fontWeight: '600', color: COLORS.accent },
+  bookBtn: {
+    backgroundColor: COLORS.primary, borderRadius: RADIUS.pill,
+    paddingVertical: 16, alignItems: 'center', marginTop: SPACING.lg,
+  },
+  bookBtnText: { color: '#fff', fontSize: 16, fontWeight: '600' },
+  codeCard: {
+    flexDirection: 'row', alignItems: 'center', gap: SPACING.md,
+    backgroundColor: COLORS.surfaceMuted,
+    padding: SPACING.md, borderRadius: RADIUS.input,
+    marginTop: SPACING.sm, position: 'relative',
+  },
+  codeLabel: { fontSize: 10, letterSpacing: 2, color: COLORS.textMuted, fontWeight: '700' },
+  codeValue: { fontSize: 24, fontWeight: '800', color: COLORS.primary, letterSpacing: 2, marginTop: 4 },
+  codeHint: { fontSize: 11, color: COLORS.textMuted, marginTop: 2 },
+  qr: { width: 64, height: 64, backgroundColor: '#fff', borderRadius: 6 },
+  copyBtn: {
+    position: 'absolute', top: 8, right: 8,
+    width: 32, height: 32, borderRadius: 16,
+    alignItems: 'center', justifyContent: 'center',
+    backgroundColor: COLORS.surface,
+  },
+});
+11, color: COLORS.textMuted, letterSpacing: 1.5, fontWeight: '700' },
   nsValue: { fontSize: 15, fontWeight: '600', color: COLORS.accent },
   bookBtn: {
     backgroundColor: COLORS.primary, borderRadius: RADIUS.pill,

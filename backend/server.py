@@ -67,6 +67,7 @@ class Service(BaseModel):
     avg_minutes_per_person: int = 15
     status: str = "running"  # running | paused | closed
     location: str = ""
+    client_code: str = ""
     created_at: datetime
 
 class ServiceCreate(BaseModel):
@@ -92,6 +93,13 @@ class Appointment(BaseModel):
 
 class BookIn(BaseModel):
     service_id: str
+
+class WalkInIn(BaseModel):
+    name: str
+
+def gen_client_code(category: str) -> str:
+    prefix = {"clinic": "CLN", "salon": "SLN", "generic": "SRV"}.get(category, "SRV")
+    return f"{prefix}{uuid.uuid4().hex[:4].upper()}"
 
 class StatusUpdateIn(BaseModel):
     status: str  # running | paused | closed
@@ -247,6 +255,13 @@ async def list_services(category: Optional[str] = None):
     docs = await db.services.find(q, {"_id": 0}).sort("created_at", 1).to_list(500)
     return [Service(**d) for d in docs]
 
+@api_router.get("/services/by-code/{code}", response_model=Service)
+async def get_service_by_code(code: str):
+    doc = await db.services.find_one({"client_code": code.upper()}, {"_id": 0})
+    if not doc:
+        raise HTTPException(404, "Invalid code")
+    return Service(**doc)
+
 @api_router.get("/services/{service_id}", response_model=Service)
 async def get_service(service_id: str):
     doc = await db.services.find_one({"service_id": service_id}, {"_id": 0})
@@ -261,6 +276,7 @@ async def create_service(body: ServiceCreate, user: User = Depends(require_admin
         "service_id": service_id,
         **body.dict(),
         "status": "running",
+        "client_code": gen_client_code(body.category),
         "created_at": datetime.now(timezone.utc),
     }
     await db.services.insert_one(doc)
@@ -404,6 +420,38 @@ async def skip_appointment(service_id: str, appointment_id: str, user: User = De
     await broadcast_queue(service_id)
     return {"ok": True}
 
+@api_router.post("/services/{service_id}/walk-in", response_model=Appointment)
+async def add_walkin(service_id: str, body: WalkInIn, user: User = Depends(require_staff)):
+    """Staff manually adds a walk-in customer (not registered in app) to the queue."""
+    service = await db.services.find_one({"service_id": service_id}, {"_id": 0})
+    if not service:
+        raise HTTPException(404, "Service not found")
+    if service["status"] == "closed":
+        raise HTTPException(400, "Service is closed")
+    today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    token_count = await db.appointments.count_documents({
+        "service_id": service_id,
+        "booked_at": {"$gte": today_start},
+    })
+    appt_id = f"appt_{uuid.uuid4().hex[:10]}"
+    walkin_user_id = f"walkin_{uuid.uuid4().hex[:8]}"
+    doc = {
+        "appointment_id": appt_id,
+        "service_id": service_id,
+        "user_id": walkin_user_id,
+        "user_name": body.name + " (walk-in)",
+        "status": "waiting",
+        "position": 0,
+        "queue_number": token_count + 1,
+        "booked_at": datetime.now(timezone.utc),
+        "started_at": None,
+        "finished_at": None,
+    }
+    await db.appointments.insert_one(doc)
+    doc.pop("_id", None)
+    await broadcast_queue(service_id)
+    return Appointment(**doc)
+
 @api_router.post("/services/{service_id}/complete/{appointment_id}")
 async def complete_appointment(service_id: str, appointment_id: str, user: User = Depends(require_staff)):
     await db.appointments.update_one(
@@ -489,8 +537,16 @@ async def seed():
         exists = await db.services.find_one({"service_id": s["service_id"]})
         if not exists:
             s["status"] = "running"
+            s["client_code"] = gen_client_code(s["category"])
             s["created_at"] = datetime.now(timezone.utc)
             await db.services.insert_one(s)
+        else:
+            # Backfill client_code if missing on existing seeded doc
+            if not exists.get("client_code"):
+                await db.services.update_one(
+                    {"service_id": s["service_id"]},
+                    {"$set": {"client_code": gen_client_code(s["category"])}},
+                )
 
     # Seed staff + admin
     demo_users = [

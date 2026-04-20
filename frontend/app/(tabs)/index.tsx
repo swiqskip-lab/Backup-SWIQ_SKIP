@@ -8,6 +8,8 @@ import {
   Image,
   RefreshControl,
   ActivityIndicator,
+  TextInput,
+  Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -25,6 +27,7 @@ interface Service {
   avg_minutes_per_person: number;
   status: string;
   location: string;
+  client_code?: string;
 }
 
 const CATEGORIES: { key: string; label: string; icon: any }[] = [
@@ -42,6 +45,8 @@ export default function Discover() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [cat, setCat] = useState('all');
+  const [code, setCode] = useState('');
+  const [codeLoading, setCodeLoading] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -62,6 +67,21 @@ export default function Discover() {
   useEffect(() => {
     load();
   }, [load]);
+
+  const onJoinByCode = async () => {
+    const c = code.trim().toUpperCase();
+    if (!c) return;
+    setCodeLoading(true);
+    try {
+      const svc = await apiRequest(`/services/by-code/${c}`, { method: 'GET' }, token);
+      setCode('');
+      router.push(`/service/${svc.service_id}`);
+    } catch {
+      Alert.alert('Invalid code', 'No service found for this code. Please check and try again.');
+    } finally {
+      setCodeLoading(false);
+    }
+  };
 
   const filtered = cat === 'all' ? services : services.filter((s) => s.category === cat);
 
@@ -114,6 +134,30 @@ export default function Discover() {
           </TouchableOpacity>
         ) : null}
 
+        <View style={styles.codeBox}>
+          <Ionicons name="key-outline" size={20} color={COLORS.accent} />
+          <TextInput
+            testID="discover-code-input"
+            value={code}
+            onChangeText={(t) => setCode(t.toUpperCase())}
+            placeholder="Enter provider code (e.g. CLN4A82)"
+            placeholderTextColor={COLORS.textMuted}
+            autoCapitalize="characters"
+            style={styles.codeInput}
+            onSubmitEditing={onJoinByCode}
+          />
+          <TouchableOpacity
+            testID="discover-code-submit"
+            style={[styles.codeBtn, (!code || codeLoading) && { opacity: 0.5 }]}
+            onPress={onJoinByCode}
+            disabled={!code || codeLoading}
+          >
+            {codeLoading ? <ActivityIndicator color="#fff" size="small" /> : (
+              <Text style={styles.codeBtnText}>Go</Text>
+            )}
+          </TouchableOpacity>
+        </View>
+
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -160,7 +204,15 @@ export default function Discover() {
                   </View>
                   <Text style={styles.serviceName}>{s.name}</Text>
                   <Text style={styles.serviceSub}>{s.provider_name} · {s.location || 'Walk-in'}</Text>
-                  <Text style={styles.serviceAvg}>~{s.avg_minutes_per_person} min/person</Text>
+                  <View style={styles.serviceFooter}>
+                    <Text style={styles.serviceAvg}>~{s.avg_minutes_per_person} min/person</Text>
+                    {s.client_code ? (
+                      <View style={styles.codeTag}>
+                        <Ionicons name="key" size={10} color={COLORS.accent} />
+                        <Text style={styles.codeTagText}>{s.client_code}</Text>
+                      </View>
+                    ) : null}
+                  </View>
                 </View>
               </TouchableOpacity>
             );
@@ -216,7 +268,23 @@ const styles = StyleSheet.create({
   serviceCat: { fontSize: 10, letterSpacing: 1.5, color: COLORS.textMuted, fontWeight: '600' },
   serviceName: { fontSize: 20, fontWeight: '500', color: COLORS.textMain, marginTop: 4 },
   serviceSub: { fontSize: 13, color: COLORS.textMuted },
-  serviceAvg: { fontSize: 12, color: COLORS.accent, marginTop: 4, fontWeight: '500' },
+  serviceAvg: { fontSize: 12, color: COLORS.accent, fontWeight: '500' },
+  serviceFooter: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 },
+  codeTag: {
+    flexDirection: 'row', alignItems: 'center', gap: 4,
+    paddingHorizontal: 8, paddingVertical: 3,
+    borderRadius: RADIUS.pill, backgroundColor: COLORS.surfaceMuted,
+  },
+  codeTagText: { fontSize: 11, color: COLORS.accent, fontWeight: '700', letterSpacing: 0.5 },
+  codeBox: {
+    flexDirection: 'row', alignItems: 'center', gap: SPACING.sm,
+    padding: SPACING.sm, paddingLeft: SPACING.md,
+    backgroundColor: COLORS.surface, borderRadius: RADIUS.pill,
+    borderWidth: 1, borderColor: COLORS.border,
+  },
+  codeInput: { flex: 1, fontSize: 14, color: COLORS.textMain, paddingVertical: 10, letterSpacing: 1 },
+  codeBtn: { backgroundColor: COLORS.primary, paddingHorizontal: SPACING.md, paddingVertical: 10, borderRadius: RADIUS.pill, minWidth: 50, alignItems: 'center' },
+  codeBtnText: { color: '#fff', fontWeight: '600', fontSize: 13 },
   pill: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 4, borderRadius: RADIUS.pill, borderWidth: 1 },
   dot: { width: 6, height: 6, borderRadius: 3 },
   pillText: { fontSize: 11, fontWeight: '600' },

@@ -59,11 +59,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     (async () => {
       try {
         const stored = await AsyncStorage.getItem(TOKEN_KEY);
-        if (stored) {
-          const u = await apiRequest('/auth/me', { method: 'GET' }, stored);
-          setUser(u);
-          setToken(stored);
+        if (!stored) {
+          setLoading(false);
+          return;
         }
+        const u = await apiRequest('/auth/me', { method: 'GET' }, stored);
+        setUser(u);
+        setToken(stored);
       } catch {
         await AsyncStorage.removeItem(TOKEN_KEY);
       } finally {

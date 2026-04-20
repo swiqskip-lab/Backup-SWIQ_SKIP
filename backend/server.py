@@ -1,58 +1,522 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, WebSocket, WebSocketDisconnect, status
+from fastapi.security import OAuth2PasswordBearer
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 import os
 import logging
 from pathlib import Path
-from pydantic import BaseModel, Field
-from typing import List
+from pydantic import BaseModel, Field, EmailStr
+from typing import List, Optional, Dict, Set
 import uuid
-from datetime import datetime
-
+from datetime import datetime, timezone, timedelta
+from jose import jwt, JWTError
+from passlib.context import CryptContext
+import asyncio
+import json
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
-# MongoDB connection
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
-# Create the main app without a prefix
-app = FastAPI()
+JWT_SECRET = os.environ.get('JWT_SECRET', 'queuelive-secret-key-change-in-prod')
+JWT_ALGO = 'HS256'
+JWT_EXPIRE_DAYS = 7
 
-# Create a router with the /api prefix
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=False)
+
+app = FastAPI(title="QueueLive API")
 api_router = APIRouter(prefix="/api")
 
+# ============ MODELS ============
+class User(BaseModel):
+    user_id: str
+    email: str
+    name: str
+    role: str  # customer | staff | admin
+    service_id: Optional[str] = None  # for staff: which service they manage
+    created_at: datetime
 
-# Define Models
-class StatusCheck(BaseModel):
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=datetime.utcnow)
+class RegisterIn(BaseModel):
+    email: EmailStr
+    password: str
+    name: str
+    role: str = "customer"  # customer | staff | admin
+    service_id: Optional[str] = None
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+class LoginIn(BaseModel):
+    email: EmailStr
+    password: str
 
-# Add your routes to the router instead of directly to app
+class TokenOut(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: User
+
+class Service(BaseModel):
+    service_id: str
+    name: str
+    category: str  # clinic | salon | generic
+    provider_name: str  # Dr. Smith / Stylist Jane
+    description: str
+    image_url: str
+    avg_minutes_per_person: int = 15
+    status: str = "running"  # running | paused | closed
+    location: str = ""
+    created_at: datetime
+
+class ServiceCreate(BaseModel):
+    name: str
+    category: str
+    provider_name: str
+    description: str = ""
+    image_url: str = ""
+    avg_minutes_per_person: int = 15
+    location: str = ""
+
+class Appointment(BaseModel):
+    appointment_id: str
+    service_id: str
+    user_id: str
+    user_name: str
+    status: str  # waiting | serving | done | cancelled | skipped
+    position: int  # queue position (1-based, 0 if done/cancel)
+    queue_number: int  # token number (sequential overall)
+    booked_at: datetime
+    started_at: Optional[datetime] = None
+    finished_at: Optional[datetime] = None
+
+class BookIn(BaseModel):
+    service_id: str
+
+class StatusUpdateIn(BaseModel):
+    status: str  # running | paused | closed
+
+# ============ AUTH UTILS ============
+def hash_password(p: str) -> str:
+    return pwd_context.hash(p)
+
+def verify_password(p: str, h: str) -> bool:
+    return pwd_context.verify(p, h)
+
+def create_token(user_id: str) -> str:
+    payload = {
+        "sub": user_id,
+        "exp": datetime.now(timezone.utc) + timedelta(days=JWT_EXPIRE_DAYS),
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGO)
+
+async def get_current_user(token: Optional[str] = Depends(oauth2_scheme)) -> User:
+    if not token:
+        raise HTTPException(401, "Not authenticated")
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGO])
+        user_id = payload.get("sub")
+        if not user_id:
+            raise HTTPException(401, "Invalid token")
+    except JWTError:
+        raise HTTPException(401, "Invalid token")
+    doc = await db.users.find_one({"user_id": user_id}, {"_id": 0, "password": 0})
+    if not doc:
+        raise HTTPException(401, "User not found")
+    return User(**doc)
+
+async def require_staff(user: User = Depends(get_current_user)) -> User:
+    if user.role not in ("staff", "admin"):
+        raise HTTPException(403, "Staff only")
+    return user
+
+async def require_admin(user: User = Depends(get_current_user)) -> User:
+    if user.role != "admin":
+        raise HTTPException(403, "Admin only")
+    return user
+
+# ============ WEBSOCKET MANAGER ============
+class ConnectionManager:
+    def __init__(self):
+        # service_id -> set of websockets
+        self.active: Dict[str, Set[WebSocket]] = {}
+        self.lock = asyncio.Lock()
+
+    async def connect(self, service_id: str, ws: WebSocket):
+        await ws.accept()
+        async with self.lock:
+            self.active.setdefault(service_id, set()).add(ws)
+
+    async def disconnect(self, service_id: str, ws: WebSocket):
+        async with self.lock:
+            if service_id in self.active:
+                self.active[service_id].discard(ws)
+                if not self.active[service_id]:
+                    del self.active[service_id]
+
+    async def broadcast(self, service_id: str, payload: dict):
+        conns = list(self.active.get(service_id, []))
+        for ws in conns:
+            try:
+                await ws.send_text(json.dumps(payload, default=str))
+            except Exception:
+                pass
+
+manager = ConnectionManager()
+
+# ============ QUEUE HELPERS ============
+async def build_queue_snapshot(service_id: str) -> dict:
+    service = await db.services.find_one({"service_id": service_id}, {"_id": 0})
+    if not service:
+        return {"service_id": service_id, "error": "not found"}
+    # waiting appointments sorted by booked_at
+    waiting_cursor = db.appointments.find(
+        {"service_id": service_id, "status": {"$in": ["waiting", "serving"]}},
+        {"_id": 0}
+    ).sort("booked_at", 1)
+    waiting = await waiting_cursor.to_list(1000)
+    # assign positions: serving = 0, waiting = 1..n
+    queue = []
+    pos = 1
+    for appt in waiting:
+        if appt["status"] == "serving":
+            appt["position"] = 0
+        else:
+            appt["position"] = pos
+            pos += 1
+        queue.append(appt)
+    avg = service.get("avg_minutes_per_person", 15)
+    return {
+        "service_id": service_id,
+        "service_name": service["name"],
+        "provider_name": service["provider_name"],
+        "status": service["status"],
+        "avg_minutes_per_person": avg,
+        "queue": queue,
+        "now_serving": next((a for a in queue if a["status"] == "serving"), None),
+        "waiting_count": sum(1 for a in queue if a["status"] == "waiting"),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+async def broadcast_queue(service_id: str):
+    snap = await build_queue_snapshot(service_id)
+    await manager.broadcast(service_id, {"type": "queue_update", "data": snap})
+
+# ============ AUTH ROUTES ============
+@api_router.post("/auth/register", response_model=TokenOut)
+async def register(body: RegisterIn):
+    existing = await db.users.find_one({"email": body.email.lower()})
+    if existing:
+        raise HTTPException(400, "Email already registered")
+    if body.role not in ("customer", "staff", "admin"):
+        raise HTTPException(400, "Invalid role")
+    user_id = f"user_{uuid.uuid4().hex[:12]}"
+    doc = {
+        "user_id": user_id,
+        "email": body.email.lower(),
+        "name": body.name,
+        "role": body.role,
+        "service_id": body.service_id,
+        "password": hash_password(body.password),
+        "created_at": datetime.now(timezone.utc),
+    }
+    await db.users.insert_one(doc)
+    token = create_token(user_id)
+    user_clean = {k: v for k, v in doc.items() if k != "password"}
+    return TokenOut(access_token=token, user=User(**user_clean))
+
+@api_router.post("/auth/login", response_model=TokenOut)
+async def login(body: LoginIn):
+    doc = await db.users.find_one({"email": body.email.lower()})
+    if not doc or not verify_password(body.password, doc.get("password", "")):
+        raise HTTPException(401, "Invalid credentials")
+    token = create_token(doc["user_id"])
+    user_clean = {k: v for k, v in doc.items() if k not in ("password", "_id")}
+    return TokenOut(access_token=token, user=User(**user_clean))
+
+@api_router.get("/auth/me", response_model=User)
+async def me(user: User = Depends(get_current_user)):
+    return user
+
+# ============ SERVICE ROUTES ============
+@api_router.get("/services", response_model=List[Service])
+async def list_services(category: Optional[str] = None):
+    q = {}
+    if category:
+        q["category"] = category
+    docs = await db.services.find(q, {"_id": 0}).sort("created_at", 1).to_list(500)
+    return [Service(**d) for d in docs]
+
+@api_router.get("/services/{service_id}", response_model=Service)
+async def get_service(service_id: str):
+    doc = await db.services.find_one({"service_id": service_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(404, "Service not found")
+    return Service(**doc)
+
+@api_router.post("/services", response_model=Service)
+async def create_service(body: ServiceCreate, user: User = Depends(require_admin)):
+    service_id = f"svc_{uuid.uuid4().hex[:10]}"
+    doc = {
+        "service_id": service_id,
+        **body.dict(),
+        "status": "running",
+        "created_at": datetime.now(timezone.utc),
+    }
+    await db.services.insert_one(doc)
+    doc.pop("_id", None)
+    return Service(**doc)
+
+@api_router.post("/services/{service_id}/status", response_model=Service)
+async def update_status(service_id: str, body: StatusUpdateIn, user: User = Depends(require_staff)):
+    if body.status not in ("running", "paused", "closed"):
+        raise HTTPException(400, "Invalid status")
+    res = await db.services.find_one_and_update(
+        {"service_id": service_id},
+        {"$set": {"status": body.status}},
+        projection={"_id": 0},
+        return_document=True,
+    )
+    if not res:
+        raise HTTPException(404, "Service not found")
+    await broadcast_queue(service_id)
+    return Service(**res)
+
+@api_router.get("/services/{service_id}/queue")
+async def get_queue(service_id: str):
+    return await build_queue_snapshot(service_id)
+
+# ============ APPOINTMENT ROUTES ============
+@api_router.post("/appointments", response_model=Appointment)
+async def book(body: BookIn, user: User = Depends(get_current_user)):
+    service = await db.services.find_one({"service_id": body.service_id}, {"_id": 0})
+    if not service:
+        raise HTTPException(404, "Service not found")
+    if service["status"] == "closed":
+        raise HTTPException(400, "Service is closed")
+    # Check if user already has active appointment for this service
+    existing = await db.appointments.find_one({
+        "service_id": body.service_id,
+        "user_id": user.user_id,
+        "status": {"$in": ["waiting", "serving"]},
+    })
+    if existing:
+        raise HTTPException(400, "You are already in queue for this service")
+    # Generate token number - count all past + current appointments for service today
+    today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    token_count = await db.appointments.count_documents({
+        "service_id": body.service_id,
+        "booked_at": {"$gte": today_start},
+    })
+    appt_id = f"appt_{uuid.uuid4().hex[:10]}"
+    doc = {
+        "appointment_id": appt_id,
+        "service_id": body.service_id,
+        "user_id": user.user_id,
+        "user_name": user.name,
+        "status": "waiting",
+        "position": 0,
+        "queue_number": token_count + 1,
+        "booked_at": datetime.now(timezone.utc),
+        "started_at": None,
+        "finished_at": None,
+    }
+    await db.appointments.insert_one(doc)
+    doc.pop("_id", None)
+    await broadcast_queue(body.service_id)
+    return Appointment(**doc)
+
+@api_router.get("/appointments/mine", response_model=List[Appointment])
+async def my_appointments(user: User = Depends(get_current_user)):
+    docs = await db.appointments.find(
+        {"user_id": user.user_id}, {"_id": 0}
+    ).sort("booked_at", -1).to_list(500)
+    return [Appointment(**d) for d in docs]
+
+@api_router.get("/appointments/active")
+async def my_active(user: User = Depends(get_current_user)):
+    """Get user's active appointment with queue position + ETA."""
+    appt = await db.appointments.find_one(
+        {"user_id": user.user_id, "status": {"$in": ["waiting", "serving"]}},
+        {"_id": 0}
+    )
+    if not appt:
+        return {"active": None}
+    snap = await build_queue_snapshot(appt["service_id"])
+    # compute my position
+    my_pos = 0
+    for a in snap["queue"]:
+        if a["appointment_id"] == appt["appointment_id"]:
+            my_pos = a["position"]
+            break
+    eta_minutes = my_pos * snap["avg_minutes_per_person"]
+    return {
+        "active": {
+            **appt,
+            "position": my_pos,
+            "eta_minutes": eta_minutes,
+            "service_name": snap["service_name"],
+            "provider_name": snap["provider_name"],
+            "service_status": snap["status"],
+            "now_serving": snap["now_serving"],
+        }
+    }
+
+@api_router.delete("/appointments/{appointment_id}")
+async def cancel(appointment_id: str, user: User = Depends(get_current_user)):
+    appt = await db.appointments.find_one({"appointment_id": appointment_id}, {"_id": 0})
+    if not appt:
+        raise HTTPException(404, "Not found")
+    if appt["user_id"] != user.user_id and user.role not in ("staff", "admin"):
+        raise HTTPException(403, "Forbidden")
+    await db.appointments.update_one(
+        {"appointment_id": appointment_id},
+        {"$set": {"status": "cancelled", "finished_at": datetime.now(timezone.utc)}},
+    )
+    await broadcast_queue(appt["service_id"])
+    return {"ok": True}
+
+# ============ STAFF CONTROL ============
+@api_router.post("/services/{service_id}/call-next")
+async def call_next(service_id: str, user: User = Depends(require_staff)):
+    # finish current serving
+    await db.appointments.update_many(
+        {"service_id": service_id, "status": "serving"},
+        {"$set": {"status": "done", "finished_at": datetime.now(timezone.utc)}},
+    )
+    # pick next waiting
+    nxt = await db.appointments.find_one_and_update(
+        {"service_id": service_id, "status": "waiting"},
+        {"$set": {"status": "serving", "started_at": datetime.now(timezone.utc)}},
+        sort=[("booked_at", 1)],
+        projection={"_id": 0},
+        return_document=True,
+    )
+    await broadcast_queue(service_id)
+    return {"next": nxt}
+
+@api_router.post("/services/{service_id}/skip/{appointment_id}")
+async def skip_appointment(service_id: str, appointment_id: str, user: User = Depends(require_staff)):
+    await db.appointments.update_one(
+        {"appointment_id": appointment_id},
+        {"$set": {"status": "skipped", "finished_at": datetime.now(timezone.utc)}},
+    )
+    await broadcast_queue(service_id)
+    return {"ok": True}
+
+@api_router.post("/services/{service_id}/complete/{appointment_id}")
+async def complete_appointment(service_id: str, appointment_id: str, user: User = Depends(require_staff)):
+    await db.appointments.update_one(
+        {"appointment_id": appointment_id},
+        {"$set": {"status": "done", "finished_at": datetime.now(timezone.utc)}},
+    )
+    await broadcast_queue(service_id)
+    return {"ok": True}
+
+# ============ WEBSOCKET ============
+@api_router.websocket("/ws/queue/{service_id}")
+async def ws_queue(websocket: WebSocket, service_id: str):
+    await manager.connect(service_id, websocket)
+    try:
+        # Send initial snapshot
+        snap = await build_queue_snapshot(service_id)
+        await websocket.send_text(json.dumps({"type": "queue_update", "data": snap}, default=str))
+        while True:
+            # Just keep the connection alive; client can send pings
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        await manager.disconnect(service_id, websocket)
+    except Exception:
+        await manager.disconnect(service_id, websocket)
+
+# ============ SEED ============
+@api_router.post("/seed")
+async def seed():
+    """Seed demo services and staff users (idempotent)."""
+    sample_services = [
+        {
+            "service_id": "svc_demo_clinic",
+            "name": "City Health Clinic",
+            "category": "clinic",
+            "provider_name": "Dr. Sarah Chen",
+            "description": "General physician consultation. Walk-ins welcome.",
+            "image_url": "https://images.pexels.com/photos/5619462/pexels-photo-5619462.jpeg?auto=compress&cs=tinysrgb&w=940",
+            "avg_minutes_per_person": 12,
+            "location": "Downtown",
+        },
+        {
+            "service_id": "svc_demo_dental",
+            "name": "Bright Smile Dental",
+            "category": "clinic",
+            "provider_name": "Dr. Marcus Wei",
+            "description": "Dental checkups and cleaning.",
+            "image_url": "https://images.pexels.com/photos/3779705/pexels-photo-3779705.jpeg?auto=compress&cs=tinysrgb&w=940",
+            "avg_minutes_per_person": 25,
+            "location": "Midtown",
+        },
+        {
+            "service_id": "svc_demo_salon",
+            "name": "Loom Hair Studio",
+            "category": "salon",
+            "provider_name": "Stylist Jamie",
+            "description": "Haircut, styling, and color.",
+            "image_url": "https://images.pexels.com/photos/7195799/pexels-photo-7195799.jpeg?auto=compress&cs=tinysrgb&w=940",
+            "avg_minutes_per_person": 40,
+            "location": "Eastside",
+        },
+        {
+            "service_id": "svc_demo_barber",
+            "name": "Classic Barber Co.",
+            "category": "salon",
+            "provider_name": "Barber Tom",
+            "description": "Traditional haircut and shave.",
+            "image_url": "https://images.pexels.com/photos/1570807/pexels-photo-1570807.jpeg?auto=compress&cs=tinysrgb&w=940",
+            "avg_minutes_per_person": 20,
+            "location": "Westside",
+        },
+        {
+            "service_id": "svc_demo_rto",
+            "name": "Passport Office Window 3",
+            "category": "generic",
+            "provider_name": "Counter 3",
+            "description": "Passport renewal appointments.",
+            "image_url": "https://images.pexels.com/photos/34688847/pexels-photo-34688847.jpeg?auto=compress&cs=tinysrgb&w=940",
+            "avg_minutes_per_person": 8,
+            "location": "Govt. Complex",
+        },
+    ]
+    for s in sample_services:
+        exists = await db.services.find_one({"service_id": s["service_id"]})
+        if not exists:
+            s["status"] = "running"
+            s["created_at"] = datetime.now(timezone.utc)
+            await db.services.insert_one(s)
+
+    # Seed staff + admin
+    demo_users = [
+        {"email": "admin@queuelive.com", "password": "admin123", "name": "Admin User", "role": "admin"},
+        {"email": "doctor@queuelive.com", "password": "doctor123", "name": "Dr. Sarah Chen", "role": "staff", "service_id": "svc_demo_clinic"},
+        {"email": "stylist@queuelive.com", "password": "stylist123", "name": "Stylist Jamie", "role": "staff", "service_id": "svc_demo_salon"},
+        {"email": "demo@queuelive.com", "password": "demo123", "name": "Demo Customer", "role": "customer"},
+    ]
+    for u in demo_users:
+        exists = await db.users.find_one({"email": u["email"]})
+        if not exists:
+            await db.users.insert_one({
+                "user_id": f"user_{uuid.uuid4().hex[:12]}",
+                "email": u["email"],
+                "name": u["name"],
+                "role": u["role"],
+                "service_id": u.get("service_id"),
+                "password": hash_password(u["password"]),
+                "created_at": datetime.now(timezone.utc),
+            })
+    return {"ok": True, "seeded": True}
+
 @api_router.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"app": "QueueLive API", "status": "running"}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.dict()
-    status_obj = StatusCheck(**status_dict)
-    _ = await db.status_checks.insert_one(status_obj.dict())
-    return status_obj
-
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    status_checks = await db.status_checks.find().to_list(1000)
-    return [StatusCheck(**status_check) for status_check in status_checks]
-
-# Include the router in the main app
 app.include_router(api_router)
 
 app.add_middleware(
@@ -63,12 +527,17 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
+
+@app.on_event("startup")
+async def on_startup():
+    # Auto-seed demo data on startup
+    try:
+        await seed()
+        logger.info("Demo data seeded")
+    except Exception as e:
+        logger.error(f"Seed error: {e}")
 
 @app.on_event("shutdown")
 async def shutdown_db_client():

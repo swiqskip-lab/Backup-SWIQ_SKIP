@@ -1,0 +1,116 @@
+import React from 'react';
+import { View, Text, StyleSheet, TouchableOpacity, ScrollView } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useRouter } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
+import { useAuth } from '../../auth';
+import { COLORS, SPACING, RADIUS } from '../../theme';
+
+export default function Profile() {
+  const { user, logout } = useAuth();
+  const router = useRouter();
+
+  if (!user) return null;
+
+  return (
+    <SafeAreaView style={styles.safe}>
+      <ScrollView contentContainerStyle={styles.container}>
+        <View style={styles.avatarBox}>
+          <Text style={styles.avatarText}>{user.name.charAt(0).toUpperCase()}</Text>
+        </View>
+        <Text style={styles.name}>{user.name}</Text>
+        <Text style={styles.email}>{user.email}</Text>
+
+        <View style={styles.rolePill}>
+          <Text style={styles.roleText}>{user.role.toUpperCase()}</Text>
+        </View>
+
+        {(user.role === 'staff' || user.role === 'admin') && (
+          <TouchableOpacity
+            testID="profile-staff-dashboard-btn"
+            style={styles.actionCard}
+            onPress={() => router.push('/staff')}
+          >
+            <Ionicons name="grid-outline" size={24} color={COLORS.primary} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.actionTitle}>Staff Dashboard</Text>
+              <Text style={styles.actionSub}>Manage your live queue</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={20} color={COLORS.textMuted} />
+          </TouchableOpacity>
+        )}
+
+        {user.role === 'admin' && (
+          <TouchableOpacity
+            testID="profile-admin-btn"
+            style={styles.actionCard}
+            onPress={() => router.push('/staff')}
+          >
+            <Ionicons name="shield-checkmark-outline" size={24} color={COLORS.primary} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.actionTitle}>Admin Console</Text>
+              <Text style={styles.actionSub}>Manage all services</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={20} color={COLORS.textMuted} />
+          </TouchableOpacity>
+        )}
+
+        <TouchableOpacity
+          testID="profile-logout-btn"
+          style={styles.logoutBtn}
+          onPress={async () => {
+            await logout();
+            router.replace('/login');
+          }}
+        >
+          <Ionicons name="log-out-outline" size={20} color={COLORS.statusDelayed} />
+          <Text style={styles.logoutText}>Sign out</Text>
+        </TouchableOpacity>
+      </ScrollView>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  safe: { flex: 1, backgroundColor: COLORS.background },
+  container: { padding: SPACING.lg, gap: SPACING.md, alignItems: 'center', paddingTop: SPACING.xl },
+  avatarBox: {
+    width: 96, height: 96, borderRadius: 48,
+    backgroundColor: COLORS.primary,
+    alignItems: 'center', justifyContent: 'center',
+    marginBottom: SPACING.md,
+  },
+  avatarText: { fontSize: 40, color: '#fff', fontWeight: '300' },
+  name: { fontSize: 24, fontWeight: '500', color: COLORS.primary },
+  email: { fontSize: 14, color: COLORS.textMuted },
+  rolePill: {
+    paddingHorizontal: SPACING.md,
+    paddingVertical: 6,
+    borderRadius: RADIUS.pill,
+    backgroundColor: COLORS.surfaceMuted,
+    marginTop: SPACING.sm,
+  },
+  roleText: { fontSize: 11, letterSpacing: 2, color: COLORS.textMuted, fontWeight: '700' },
+  actionCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.md,
+    backgroundColor: COLORS.surface,
+    borderRadius: RADIUS.input,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: SPACING.md,
+    width: '100%',
+    marginTop: SPACING.md,
+  },
+  actionTitle: { fontSize: 15, fontWeight: '600', color: COLORS.textMain },
+  actionSub: { fontSize: 12, color: COLORS.textMuted, marginTop: 2 },
+  logoutBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: SPACING.md,
+    marginTop: SPACING.xl,
+  },
+  logoutText: { color: COLORS.statusDelayed, fontSize: 15, fontWeight: '500' },
+});

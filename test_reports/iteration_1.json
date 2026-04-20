@@ -1,0 +1,39 @@
+{
+  "summary": "QueueLive full-stack review (1st iteration). Backend: 23/23 API tests pass (auth, services, appointments, staff controls, websocket broadcast). Frontend: Login, Discover, category filter, My Queue (pulsing #1/ETA/token), Profile, Staff Dashboard all render and function correctly on mobile viewport (390x844). WebSocket initial snapshot + broadcast-on-book verified live.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "startup", "issue": "Harmless passlib bcrypt version warning in backend.err.log (AttributeError: module 'bcrypt' has no attribute '__about__'). Login still works. Safe to ignore; can be silenced by pinning bcrypt<4 or upgrading passlib."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "login", "issues": ["Initial /api/auth/me call on cold load returns 401 (no stored token) and shows up as a console error. Functional no-op; consider skipping the call when no token is present to keep the console clean."]}
+    ],
+    "react_native_issues": [
+      {"component": "app/_layout.tsx", "issue": "Console warning: 'No route named \"staff\" exists in nested children: [index, login, register, (tabs), service/[id], staff/index]'. Likely a <Stack.Screen name=\"staff\" /> declared without matching route. Harmless but should be removed or renamed to 'staff/index'."},
+      {"component": "various", "issue": "Deprecation warning: props.pointerEvents is deprecated. Use style.pointerEvents (from an RN/Expo dependency; cosmetic)."}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_queuelive.py", "/app/test_reports/pytest/pytest_results.xml"],
+  "action_items": [
+    "Remove or rename the extra <Stack.Screen name=\"staff\" /> in app/_layout.tsx to silence the 'No route named staff' warning.",
+    "Guard the /api/auth/me call in auth context so it is skipped when no JWT is stored (prevents 401 console error on first load).",
+    "Optional: pin bcrypt<4.0 or upgrade passlib in backend/requirements.txt to silence the bcrypt version warning."
+  ],
+  "critical_code_review_comments": [
+    "server.py is a single 545-line file. Acceptable for MVP but consider splitting into routers (auth.py, services.py, appointments.py, ws.py) when adding more features.",
+    "ConnectionManager.broadcast silently swallows send exceptions without removing stale sockets — over time memory may grow if many disconnects happen mid-send. Consider removing the ws from the set on exception.",
+    "cancel endpoint does not check if appointment already finished/cancelled before flipping state — idempotent but could log a warning.",
+    "No rate-limiting on /api/auth/login — fine for MVP."
+  ],
+  "updated_files": ["/app/backend/tests/test_queuelive.py"],
+  "success_rate": {"backend": "100% (23/23)", "frontend": "100% on tested flows (login, discover, category filter, my queue, profile, staff dashboard entry, staff status pills, call-next button)"},
+  "seed_data_creation": "None. Used existing auto-seeded demo services and demo users. Tests clean up their own TEST_ prefixed users/appointments.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Frontend EXPO_PUBLIC_BACKEND_URL is https://wait-status-live.preview.emergentagent.com. All service-card testIDs follow pattern 'discover-service-{service_id}'. Staff dashboard is reached via Profile tab > profile-staff-dashboard-btn (visible only for staff/admin). WebSocket uses wss and /api prefix. The demo customer already has an active queue slot on svc_demo_salon after backend tests run (created by TestWebSocket); this is expected state.",
+  "rca_of_issue": "N/A - no blocking bugs found."
+}

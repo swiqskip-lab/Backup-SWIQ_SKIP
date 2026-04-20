@@ -1,0 +1,223 @@
+import React, { useEffect, useState, useCallback } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  ScrollView,
+  TouchableOpacity,
+  Image,
+  RefreshControl,
+  ActivityIndicator,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useRouter } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
+import { useAuth, apiRequest } from '../../auth';
+import { COLORS, SPACING, RADIUS } from '../../theme';
+
+interface Service {
+  service_id: string;
+  name: string;
+  category: string;
+  provider_name: string;
+  description: string;
+  image_url: string;
+  avg_minutes_per_person: number;
+  status: string;
+  location: string;
+}
+
+const CATEGORIES: { key: string; label: string; icon: any }[] = [
+  { key: 'all', label: 'All', icon: 'apps-outline' },
+  { key: 'clinic', label: 'Clinics', icon: 'medkit-outline' },
+  { key: 'salon', label: 'Salons', icon: 'cut-outline' },
+  { key: 'generic', label: 'Services', icon: 'briefcase-outline' },
+];
+
+export default function Discover() {
+  const { user, token } = useAuth();
+  const router = useRouter();
+  const [services, setServices] = useState<Service[]>([]);
+  const [active, setActive] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [cat, setCat] = useState('all');
+
+  const load = useCallback(async () => {
+    try {
+      const [srv, act] = await Promise.all([
+        apiRequest('/services', { method: 'GET' }, token),
+        apiRequest('/appointments/active', { method: 'GET' }, token),
+      ]);
+      setServices(srv);
+      setActive(act.active);
+    } catch (e) {
+      // silent
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [token]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const filtered = cat === 'all' ? services : services.filter((s) => s.category === cat);
+
+  const statusBadge = (s: string) => {
+    const map: any = {
+      running: { bg: COLORS.statusRunningBg, fg: COLORS.statusRunning, label: 'Open' },
+      paused: { bg: COLORS.statusPausedBg, fg: COLORS.statusPaused, label: 'Paused' },
+      closed: { bg: COLORS.statusDelayedBg, fg: COLORS.statusDelayed, label: 'Closed' },
+    };
+    return map[s] || map.running;
+  };
+
+  if (loading) {
+    return (
+      <SafeAreaView style={styles.safe}>
+        <View style={styles.loadingBox}>
+          <ActivityIndicator size="large" color={COLORS.primary} />
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  return (
+    <SafeAreaView style={styles.safe}>
+      <ScrollView
+        contentContainerStyle={styles.container}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} tintColor={COLORS.primary} />}
+      >
+        <View style={styles.header}>
+          <Text style={styles.hello}>Hi, {user?.name?.split(' ')[0] || 'there'}</Text>
+          <Text style={styles.heroTitle}>Skip the wait.{'\n'}Live your queue.</Text>
+        </View>
+
+        {active ? (
+          <TouchableOpacity
+            testID="discover-active-banner"
+            onPress={() => router.push('/(tabs)/queue')}
+            style={styles.activeBanner}
+          >
+            <View style={{ flex: 1 }}>
+              <Text style={styles.activeCaption}>YOU ARE IN QUEUE</Text>
+              <Text style={styles.activeTitle}>
+                {active.position === 0 ? 'Now Serving' : `Position #${active.position}`}
+              </Text>
+              <Text style={styles.activeSub}>
+                {active.service_name} · ~{active.eta_minutes} min wait
+              </Text>
+            </View>
+            <Ionicons name="arrow-forward-circle" size={44} color={COLORS.surface} />
+          </TouchableOpacity>
+        ) : null}
+
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.catRow}
+        >
+          {CATEGORIES.map((c) => (
+            <TouchableOpacity
+              key={c.key}
+              testID={`discover-cat-${c.key}`}
+              onPress={() => setCat(c.key)}
+              style={[styles.catPill, cat === c.key && styles.catPillActive]}
+            >
+              <Ionicons
+                name={c.icon}
+                size={16}
+                color={cat === c.key ? '#fff' : COLORS.textMain}
+              />
+              <Text style={[styles.catPillText, cat === c.key && styles.catPillTextActive]}>
+                {c.label}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+
+        <View style={{ gap: SPACING.md }}>
+          {filtered.map((s) => {
+            const b = statusBadge(s.status);
+            return (
+              <TouchableOpacity
+                key={s.service_id}
+                testID={`discover-service-${s.service_id}`}
+                onPress={() => router.push(`/service/${s.service_id}`)}
+                style={styles.serviceCard}
+                activeOpacity={0.85}
+              >
+                <Image source={{ uri: s.image_url }} style={styles.serviceImage} />
+                <View style={styles.serviceBody}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <Text style={styles.serviceCat}>{s.category.toUpperCase()}</Text>
+                    <View style={[styles.pill, { backgroundColor: b.bg, borderColor: b.fg + '33' }]}>
+                      <View style={[styles.dot, { backgroundColor: b.fg }]} />
+                      <Text style={[styles.pillText, { color: b.fg }]}>{b.label}</Text>
+                    </View>
+                  </View>
+                  <Text style={styles.serviceName}>{s.name}</Text>
+                  <Text style={styles.serviceSub}>{s.provider_name} · {s.location || 'Walk-in'}</Text>
+                  <Text style={styles.serviceAvg}>~{s.avg_minutes_per_person} min/person</Text>
+                </View>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      </ScrollView>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  safe: { flex: 1, backgroundColor: COLORS.background },
+  loadingBox: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  container: { padding: SPACING.lg, gap: SPACING.lg, paddingBottom: SPACING.xl * 2 },
+  header: { gap: SPACING.sm },
+  hello: { fontSize: 14, letterSpacing: 1, color: COLORS.textMuted, textTransform: 'uppercase' },
+  heroTitle: { fontSize: 34, fontWeight: '300', color: COLORS.primary, letterSpacing: -1, lineHeight: 40 },
+  activeBanner: {
+    flexDirection: 'row',
+    backgroundColor: COLORS.primary,
+    borderRadius: RADIUS.card,
+    padding: SPACING.lg,
+    alignItems: 'center',
+    gap: SPACING.md,
+  },
+  activeCaption: { color: '#B8C5CB', fontSize: 11, letterSpacing: 1.5, fontWeight: '600' },
+  activeTitle: { color: '#fff', fontSize: 26, fontWeight: '600', marginTop: 4 },
+  activeSub: { color: '#D5DCE0', fontSize: 13, marginTop: 2 },
+  catRow: { gap: SPACING.sm, paddingRight: SPACING.lg },
+  catPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: 10,
+    backgroundColor: COLORS.surface,
+    borderRadius: RADIUS.pill,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  catPillActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
+  catPillText: { fontSize: 13, color: COLORS.textMain, fontWeight: '500' },
+  catPillTextActive: { color: '#fff' },
+  serviceCard: {
+    backgroundColor: COLORS.surface,
+    borderRadius: RADIUS.card,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    overflow: 'hidden',
+  },
+  serviceImage: { width: '100%', height: 160 },
+  serviceBody: { padding: SPACING.md, gap: 6 },
+  serviceCat: { fontSize: 10, letterSpacing: 1.5, color: COLORS.textMuted, fontWeight: '600' },
+  serviceName: { fontSize: 20, fontWeight: '500', color: COLORS.textMain, marginTop: 4 },
+  serviceSub: { fontSize: 13, color: COLORS.textMuted },
+  serviceAvg: { fontSize: 12, color: COLORS.accent, marginTop: 4, fontWeight: '500' },
+  pill: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 4, borderRadius: RADIUS.pill, borderWidth: 1 },
+  dot: { width: 6, height: 6, borderRadius: 3 },
+  pillText: { fontSize: 11, fontWeight: '600' },
+});

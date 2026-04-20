@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -11,6 +11,7 @@ import {
   ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
+  Modal,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -19,49 +20,147 @@ import * as ImagePicker from 'expo-image-picker';
 import { apiRequest, useAuth } from '../auth';
 import { COLORS, SPACING, RADIUS } from '../theme';
 
+const CATEGORIES = ['clinic', 'salon', 'generic'];
+
 export default function EditProfile() {
   const { user, token } = useAuth();
   const router = useRouter();
+
+  // Personal
   const [name, setName] = useState(user?.name || '');
   const [phone, setPhone] = useState((user as any)?.phone || '');
   const [address, setAddress] = useState((user as any)?.address || '');
   const [photo, setPhoto] = useState((user as any)?.photo || '');
   const [saving, setSaving] = useState(false);
 
-  const pickImage = async () => {
-    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) {
-      Alert.alert('Permission needed', 'Enable photo library access in settings.');
-      return;
-    }
-    const res = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
-      quality: 0.6,
-      base64: true,
-      allowsEditing: true,
-      aspect: [1, 1],
-    });
-    if (!res.canceled && res.assets[0]) {
-      const asset = res.assets[0];
-      if (asset.base64) {
-        setPhoto(`data:image/jpeg;base64,${asset.base64}`);
+  // Provider (staff/admin only)
+  const isStaff = user?.role === 'staff' || user?.role === 'admin';
+  const isAdmin = user?.role === 'admin';
+  const [services, setServices] = useState<any[]>([]);
+  const [selectedSvc, setSelectedSvc] = useState<string | null>(null);
+  const [svc, setSvc] = useState<any | null>(null);
+  const [loadingSvc, setLoadingSvc] = useState(isStaff);
+
+  // Password
+  const [pwdModal, setPwdModal] = useState(false);
+  const [curPwd, setCurPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+  const [pwdSaving, setPwdSaving] = useState(false);
+
+  useEffect(() => {
+    if (!isStaff) return;
+    (async () => {
+      try {
+        const all = await apiRequest('/services', { method: 'GET' }, token);
+        setServices(all);
+        const initId = user?.service_id || all[0]?.service_id;
+        if (initId) {
+          setSelectedSvc(initId);
+          const s = await apiRequest(`/services/${initId}`, { method: 'GET' }, token);
+          setSvc(s);
+        }
+      } finally {
+        setLoadingSvc(false);
       }
+    })();
+  }, [token, user?.service_id, isStaff]);
+
+  const switchService = async (id: string) => {
+    setSelectedSvc(id);
+    setLoadingSvc(true);
+    try {
+      const s = await apiRequest(`/services/${id}`, { method: 'GET' }, token);
+      setSvc(s);
+    } finally {
+      setLoadingSvc(false);
     }
   };
 
-  const save = async () => {
+  const updateSvc = (patch: any) => setSvc((prev: any) => ({ ...prev, ...patch }));
+
+  const pickPersonalPhoto = async () => {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) { Alert.alert('Permission needed'); return; }
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      quality: 0.6, base64: true, allowsEditing: true, aspect: [1, 1],
+    });
+    if (!res.canceled && res.assets[0]?.base64) {
+      setPhoto(`data:image/jpeg;base64,${res.assets[0].base64}`);
+    }
+  };
+
+  const pickGalleryPhotos = async () => {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) { Alert.alert('Permission needed'); return; }
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      quality: 0.5, base64: true, allowsMultipleSelection: true, selectionLimit: 6,
+    });
+    if (!res.canceled && res.assets?.length) {
+      const added = res.assets.filter((a: any) => a.base64).map((a: any) => `data:image/jpeg;base64,${a.base64}`);
+      updateSvc({ gallery: [...(svc.gallery || []), ...added] });
+    }
+  };
+
+  const removeGalleryPhoto = (idx: number) => {
+    const next = [...(svc.gallery || [])];
+    next.splice(idx, 1);
+    updateSvc({ gallery: next });
+  };
+
+  const saveAll = async () => {
     setSaving(true);
     try {
+      // 1) Personal
       await apiRequest('/auth/me', {
         method: 'PUT',
         body: JSON.stringify({ name, phone, address, photo }),
       }, token);
+
+      // 2) Provider (if staff/admin)
+      if (isStaff && svc && selectedSvc) {
+        await apiRequest(`/services/${selectedSvc}/availability`, {
+          method: 'POST',
+          body: JSON.stringify({
+            provider_email: svc.provider_email || '',
+            map_url: svc.map_url || '',
+            gallery: svc.gallery || [],
+            description: svc.description || '',
+            category: svc.category,
+            name: svc.name,
+            provider_name: svc.provider_name,
+            location: svc.location || '',
+          }),
+        }, token);
+      }
       Alert.alert('Saved', 'Profile updated');
       router.back();
     } catch (e: any) {
       Alert.alert('Error', e.message);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const changePassword = async () => {
+    if (!curPwd || newPwd.length < 6) {
+      Alert.alert('Error', 'New password must be at least 6 characters');
+      return;
+    }
+    setPwdSaving(true);
+    try {
+      await apiRequest('/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ current_password: curPwd, new_password: newPwd }),
+      }, token);
+      setPwdModal(false);
+      setCurPwd(''); setNewPwd('');
+      Alert.alert('Done', 'Password changed');
+    } catch (e: any) {
+      Alert.alert('Error', e.message);
+    } finally {
+      setPwdSaving(false);
     }
   };
 
@@ -77,7 +176,10 @@ export default function EditProfile() {
             <View style={{ width: 22 }} />
           </View>
 
-          <TouchableOpacity testID="edit-profile-photo-btn" onPress={pickImage} style={styles.avatarWrap}>
+          {/* PERSONAL SECTION */}
+          <Text style={styles.section}>PERSONAL</Text>
+
+          <TouchableOpacity testID="edit-profile-photo-btn" onPress={pickPersonalPhoto} style={styles.avatarWrap}>
             {photo ? (
               <Image source={{ uri: photo }} style={styles.avatar} />
             ) : (
@@ -85,64 +187,174 @@ export default function EditProfile() {
                 <Ionicons name="camera" size={28} color={COLORS.textMuted} />
               </View>
             )}
-            <View style={styles.avatarEdit}>
-              <Ionicons name="pencil" size={14} color="#fff" />
-            </View>
+            <View style={styles.avatarEdit}><Ionicons name="pencil" size={14} color="#fff" /></View>
           </TouchableOpacity>
 
           <Text style={styles.label}>FULL NAME</Text>
           <TextInput testID="edit-profile-name" value={name} onChangeText={setName} style={styles.input} placeholderTextColor={COLORS.textMuted} />
-
           <Text style={styles.label}>PHONE</Text>
           <TextInput testID="edit-profile-phone" value={phone} onChangeText={setPhone} style={styles.input} placeholder="+1 555 1234" placeholderTextColor={COLORS.textMuted} keyboardType="phone-pad" />
-
           <Text style={styles.label}>ADDRESS</Text>
-          <TextInput testID="edit-profile-address" value={address} onChangeText={setAddress} style={[styles.input, { minHeight: 80 }]} placeholder="Street, city, postal" placeholderTextColor={COLORS.textMuted} multiline />
+          <TextInput testID="edit-profile-address" value={address} onChangeText={setAddress} style={[styles.input, { minHeight: 70 }]} placeholder="Street, city, postal" placeholderTextColor={COLORS.textMuted} multiline />
 
-          <TouchableOpacity
-            testID="edit-profile-save"
-            style={[styles.saveBtn, saving && { opacity: 0.6 }]}
-            onPress={save}
-            disabled={saving}
-          >
-            {saving ? <ActivityIndicator color="#fff" /> : <Text style={styles.saveText}>Save changes</Text>}
+          <TouchableOpacity testID="edit-profile-change-password-btn" style={styles.pwdRow} onPress={() => setPwdModal(true)}>
+            <Ionicons name="key-outline" size={18} color={COLORS.primary} />
+            <Text style={styles.pwdText}>Change password</Text>
+            <Ionicons name="chevron-forward" size={16} color={COLORS.textMuted} />
+          </TouchableOpacity>
+
+          {/* PROVIDER SECTION (staff/admin) */}
+          {isStaff && svc ? (
+            <>
+              <Text style={styles.section}>PROVIDER PROFILE</Text>
+              <Text style={styles.hint}>Info below is shown to customers who view your service.</Text>
+
+              {isAdmin && (
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, marginTop: 6 }}>
+                  {services.map((s) => (
+                    <TouchableOpacity
+                      key={s.service_id}
+                      testID={`edit-profile-svc-${s.service_id}`}
+                      onPress={() => switchService(s.service_id)}
+                      style={[styles.svcPill, selectedSvc === s.service_id && styles.svcPillActive]}
+                    >
+                      <Text style={[styles.svcPillText, selectedSvc === s.service_id && { color: '#fff' }]}>{s.name}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+              )}
+
+              {loadingSvc ? <ActivityIndicator color={COLORS.primary} style={{ marginTop: 16 }} /> : (
+              <>
+                {svc.client_code ? (
+                  <View style={styles.qrBox}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.codeHint}>PROVIDER CODE</Text>
+                      <Text style={styles.codeText} testID="edit-profile-provider-code">{svc.client_code}</Text>
+                      <Text style={styles.codeHint2}>Auto-generated · share to get booked faster</Text>
+                    </View>
+                    <Image
+                      testID="edit-profile-provider-qr"
+                      source={{ uri: `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(svc.client_code)}` }}
+                      style={styles.qr}
+                    />
+                  </View>
+                ) : null}
+
+                <Text style={styles.label}>BUSINESS NAME</Text>
+                <TextInput testID="edit-profile-svc-name" value={svc.name || ''} onChangeText={(t) => updateSvc({ name: t })} style={styles.input} />
+
+                <Text style={styles.label}>PROVIDER NAME</Text>
+                <TextInput testID="edit-profile-provider-name" value={svc.provider_name || ''} onChangeText={(t) => updateSvc({ provider_name: t })} style={styles.input} />
+
+                <Text style={styles.label}>CATEGORY</Text>
+                <View style={styles.catRow}>
+                  {CATEGORIES.map((c) => (
+                    <TouchableOpacity
+                      key={c}
+                      testID={`edit-profile-cat-${c}`}
+                      onPress={() => updateSvc({ category: c })}
+                      style={[styles.catPill, svc.category === c && styles.catPillActive]}
+                    >
+                      <Text style={[styles.catPillText, svc.category === c && { color: '#fff' }]}>{c}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+
+                <Text style={styles.label}>DESCRIPTION</Text>
+                <TextInput testID="edit-profile-desc" value={svc.description || ''} onChangeText={(t) => updateSvc({ description: t })} style={[styles.input, { minHeight: 80 }]} multiline placeholder="Tell customers what you offer" placeholderTextColor={COLORS.textMuted} />
+
+                <Text style={styles.label}>CONTACT EMAIL</Text>
+                <TextInput testID="edit-profile-svc-email" value={svc.provider_email || ''} onChangeText={(t) => updateSvc({ provider_email: t })} style={styles.input} placeholder="hello@yourclinic.com" placeholderTextColor={COLORS.textMuted} autoCapitalize="none" keyboardType="email-address" />
+
+                <Text style={styles.label}>LOCATION (TEXT)</Text>
+                <TextInput testID="edit-profile-location" value={svc.location || ''} onChangeText={(t) => updateSvc({ location: t })} style={styles.input} placeholder="Downtown · 12 Market St" placeholderTextColor={COLORS.textMuted} />
+
+                <Text style={styles.label}>GOOGLE MAPS URL</Text>
+                <TextInput testID="edit-profile-map" value={svc.map_url || ''} onChangeText={(t) => updateSvc({ map_url: t })} style={styles.input} placeholder="https://maps.google.com/?q=Your+Address" placeholderTextColor={COLORS.textMuted} autoCapitalize="none" />
+
+                <Text style={styles.label}>GALLERY PHOTOS</Text>
+                <View style={styles.galleryWrap}>
+                  {(svc.gallery || []).map((g: string, i: number) => (
+                    <View key={i} style={styles.thumbWrap}>
+                      <Image source={{ uri: g }} style={styles.thumb} />
+                      <TouchableOpacity testID={`edit-profile-photo-remove-${i}`} style={styles.removeBtn} onPress={() => removeGalleryPhoto(i)}>
+                        <Ionicons name="close" size={14} color="#fff" />
+                      </TouchableOpacity>
+                    </View>
+                  ))}
+                  <TouchableOpacity testID="edit-profile-add-gallery" onPress={pickGalleryPhotos} style={styles.addBtn}>
+                    <Ionicons name="add" size={32} color={COLORS.textMuted} />
+                    <Text style={styles.addText}>Add photos</Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+              )}
+            </>
+          ) : null}
+
+          <TouchableOpacity testID="edit-profile-save" style={[styles.saveBtn, saving && { opacity: 0.6 }]} onPress={saveAll} disabled={saving}>
+            {saving ? <ActivityIndicator color="#fff" /> : <Text style={styles.saveText}>Save all changes</Text>}
           </TouchableOpacity>
         </ScrollView>
       </KeyboardAvoidingView>
+
+      <Modal visible={pwdModal} transparent animationType="slide" onRequestClose={() => setPwdModal(false)}>
+        <KeyboardAvoidingView style={styles.modalRoot} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+          <TouchableOpacity style={styles.backdrop} onPress={() => setPwdModal(false)} />
+          <View style={styles.modalCard}>
+            <View style={styles.modalHandle} />
+            <Text style={styles.modalTitle}>Change password</Text>
+            <TextInput testID="pwd-current" value={curPwd} onChangeText={setCurPwd} secureTextEntry style={styles.input} placeholder="Current password" placeholderTextColor={COLORS.textMuted} />
+            <TextInput testID="pwd-new" value={newPwd} onChangeText={setNewPwd} secureTextEntry style={styles.input} placeholder="New password (6+ chars)" placeholderTextColor={COLORS.textMuted} />
+            <TouchableOpacity testID="pwd-save" onPress={changePassword} style={[styles.saveBtn, pwdSaving && { opacity: 0.6 }]} disabled={pwdSaving}>
+              {pwdSaving ? <ActivityIndicator color="#fff" /> : <Text style={styles.saveText}>Update password</Text>}
+            </TouchableOpacity>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: COLORS.background },
-  container: { padding: SPACING.lg, gap: SPACING.md, paddingBottom: SPACING.xl * 2 },
+  container: { padding: SPACING.lg, gap: SPACING.xs, paddingBottom: SPACING.xl * 2 },
   headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   title: { fontSize: 18, fontWeight: '600', color: COLORS.primary },
-  avatarWrap: { alignSelf: 'center', marginVertical: SPACING.lg, position: 'relative' },
-  avatar: { width: 120, height: 120, borderRadius: 60 },
-  avatarPlaceholder: {
-    width: 120, height: 120, borderRadius: 60,
-    backgroundColor: COLORS.surfaceMuted,
-    alignItems: 'center', justifyContent: 'center',
-    borderWidth: 1, borderColor: COLORS.border, borderStyle: 'dashed',
-  },
-  avatarEdit: {
-    position: 'absolute', bottom: 6, right: 6,
-    width: 32, height: 32, borderRadius: 16,
-    backgroundColor: COLORS.primary,
-    alignItems: 'center', justifyContent: 'center',
-    borderWidth: 2, borderColor: COLORS.background,
-  },
-  label: { fontSize: 11, letterSpacing: 1.5, color: COLORS.textMuted, fontWeight: '700', marginTop: SPACING.sm },
-  input: {
-    borderWidth: 1, borderColor: COLORS.border, borderRadius: RADIUS.input,
-    padding: SPACING.md, fontSize: 16, color: COLORS.textMain,
-    backgroundColor: COLORS.surface,
-  },
-  saveBtn: {
-    backgroundColor: COLORS.primary,
-    borderRadius: RADIUS.pill, paddingVertical: 16,
-    alignItems: 'center', marginTop: SPACING.lg,
-  },
+  section: { fontSize: 11, letterSpacing: 2, color: COLORS.textMuted, fontWeight: '800', marginTop: SPACING.lg, marginBottom: SPACING.sm },
+  hint: { fontSize: 11, color: COLORS.textMuted, fontStyle: 'italic' },
+  avatarWrap: { alignSelf: 'center', marginVertical: SPACING.md, position: 'relative' },
+  avatar: { width: 110, height: 110, borderRadius: 55 },
+  avatarPlaceholder: { width: 110, height: 110, borderRadius: 55, backgroundColor: COLORS.surfaceMuted, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: COLORS.border, borderStyle: 'dashed' },
+  avatarEdit: { position: 'absolute', bottom: 4, right: 4, width: 28, height: 28, borderRadius: 14, backgroundColor: COLORS.primary, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: COLORS.background },
+  label: { fontSize: 11, letterSpacing: 1.5, color: COLORS.textMuted, fontWeight: '700', marginTop: SPACING.md },
+  input: { borderWidth: 1, borderColor: COLORS.border, borderRadius: RADIUS.input, padding: SPACING.md, fontSize: 15, color: COLORS.textMain, backgroundColor: COLORS.surface, textAlignVertical: 'top', marginTop: 6 },
+  pwdRow: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, padding: SPACING.md, backgroundColor: COLORS.surfaceMuted, borderRadius: RADIUS.input, marginTop: SPACING.md },
+  pwdText: { flex: 1, fontSize: 14, fontWeight: '500', color: COLORS.primary },
+  svcPill: { paddingHorizontal: SPACING.md, paddingVertical: 8, borderRadius: RADIUS.pill, backgroundColor: COLORS.surfaceMuted },
+  svcPillActive: { backgroundColor: COLORS.primary },
+  svcPillText: { color: COLORS.textMain, fontSize: 13 },
+  qrBox: { flexDirection: 'row', alignItems: 'center', gap: SPACING.md, backgroundColor: COLORS.surfaceMuted, padding: SPACING.md, borderRadius: RADIUS.input, marginTop: SPACING.sm },
+  codeHint: { fontSize: 10, color: COLORS.textMuted, letterSpacing: 1.5, fontWeight: '700' },
+  codeHint2: { fontSize: 11, color: COLORS.textMuted, marginTop: 2 },
+  codeText: { fontSize: 22, fontWeight: '800', color: COLORS.primary, letterSpacing: 2, marginTop: 2 },
+  qr: { width: 72, height: 72, backgroundColor: '#fff', borderRadius: 6 },
+  catRow: { flexDirection: 'row', gap: 8, marginTop: 6 },
+  catPill: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: RADIUS.pill, borderWidth: 1, borderColor: COLORS.border, backgroundColor: COLORS.surface },
+  catPillActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
+  catPillText: { color: COLORS.textMuted, textTransform: 'capitalize', fontSize: 13, fontWeight: '500' },
+  galleryWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
+  thumbWrap: { position: 'relative' },
+  thumb: { width: 100, height: 100, borderRadius: RADIUS.input, backgroundColor: COLORS.surfaceMuted },
+  removeBtn: { position: 'absolute', top: 4, right: 4, width: 22, height: 22, borderRadius: 11, backgroundColor: COLORS.statusDelayed, alignItems: 'center', justifyContent: 'center' },
+  addBtn: { width: 100, height: 100, borderRadius: RADIUS.input, borderWidth: 1, borderColor: COLORS.border, borderStyle: 'dashed', alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.surface },
+  addText: { fontSize: 11, color: COLORS.textMuted, marginTop: 2 },
+  saveBtn: { backgroundColor: COLORS.primary, borderRadius: RADIUS.pill, paddingVertical: 16, alignItems: 'center', marginTop: SPACING.xl },
   saveText: { color: '#fff', fontSize: 16, fontWeight: '600' },
+  modalRoot: { flex: 1, justifyContent: 'flex-end' },
+  backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.4)' },
+  modalCard: { backgroundColor: COLORS.surface, borderTopLeftRadius: 28, borderTopRightRadius: 28, padding: SPACING.lg, paddingBottom: SPACING.xl, gap: SPACING.sm },
+  modalHandle: { width: 40, height: 4, borderRadius: 2, backgroundColor: COLORS.border, alignSelf: 'center', marginBottom: SPACING.sm },
+  modalTitle: { fontSize: 20, fontWeight: '600', color: COLORS.primary, marginBottom: SPACING.sm },
 });

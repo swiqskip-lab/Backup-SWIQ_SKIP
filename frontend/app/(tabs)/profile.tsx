@@ -44,33 +44,18 @@ export default function Profile() {
         </TouchableOpacity>
 
         {(user.role === 'staff' || user.role === 'admin') && (
-          <>
-            <TouchableOpacity
-              testID="profile-staff-dashboard-btn"
-              style={styles.actionCard}
-              onPress={() => router.push('/staff')}
-            >
-              <Ionicons name="grid-outline" size={24} color={COLORS.primary} />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.actionTitle}>Staff Dashboard</Text>
-                <Text style={styles.actionSub}>Manage your live queue</Text>
-              </View>
-              <Ionicons name="chevron-forward" size={20} color={COLORS.textMuted} />
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              testID="profile-edit-provider-btn"
-              style={styles.actionCard}
-              onPress={() => router.push('/edit-provider')}
-            >
-              <Ionicons name="storefront-outline" size={24} color={COLORS.primary} />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.actionTitle}>Edit provider profile</Text>
-                <Text style={styles.actionSub}>Description, email, map, photos</Text>
-              </View>
-              <Ionicons name="chevron-forward" size={20} color={COLORS.textMuted} />
-            </TouchableOpacity>
-          </>
+          <TouchableOpacity
+            testID="profile-staff-dashboard-btn"
+            style={styles.actionCard}
+            onPress={() => router.push('/staff')}
+          >
+            <Ionicons name="grid-outline" size={24} color={COLORS.primary} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.actionTitle}>Staff Dashboard</Text>
+              <Text style={styles.actionSub}>Manage your live queue</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={20} color={COLORS.textMuted} />
+          </TouchableOpacity>
         )}
 
         {user.role === 'admin' && (

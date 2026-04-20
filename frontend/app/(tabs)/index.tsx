@@ -161,7 +161,9 @@ export default function Discover() {
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
+          style={{ flexGrow: 0 }}
           contentContainerStyle={styles.catRow}
+          testID="discover-categories-scroll"
         >
           {CATEGORIES.map((c) => (
             <TouchableOpacity
@@ -241,7 +243,7 @@ const styles = StyleSheet.create({
   activeCaption: { color: '#B8C5CB', fontSize: 11, letterSpacing: 1.5, fontWeight: '600' },
   activeTitle: { color: '#fff', fontSize: 26, fontWeight: '600', marginTop: 4 },
   activeSub: { color: '#D5DCE0', fontSize: 13, marginTop: 2 },
-  catRow: { gap: SPACING.sm, paddingRight: SPACING.lg },
+  catRow: { gap: SPACING.sm, paddingRight: SPACING.lg, paddingVertical: 4 },
   catPill: {
     flexDirection: 'row',
     alignItems: 'center',

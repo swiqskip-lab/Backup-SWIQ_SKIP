@@ -58,6 +58,10 @@ class ProfileUpdateIn(BaseModel):
     address: Optional[str] = None
     photo: Optional[str] = None
 
+class PasswordChangeIn(BaseModel):
+    current_password: str
+    new_password: str
+
 class LoginIn(BaseModel):
     email: EmailStr
     password: str
@@ -100,6 +104,10 @@ class AvailabilityUpdateIn(BaseModel):
     map_url: Optional[str] = None
     gallery: Optional[List[str]] = None
     description: Optional[str] = None
+    category: Optional[str] = None
+    name: Optional[str] = None
+    provider_name: Optional[str] = None
+    location: Optional[str] = None
 
 class ServiceCreate(BaseModel):
     name: str
@@ -304,6 +312,19 @@ async def update_me(body: ProfileUpdateIn, user: User = Depends(get_current_user
         await db.users.update_one({"user_id": user.user_id}, {"$set": update})
     doc = await db.users.find_one({"user_id": user.user_id}, {"_id": 0, "password": 0})
     return User(**doc)
+
+@api_router.post("/auth/change-password")
+async def change_password(body: PasswordChangeIn, user: User = Depends(get_current_user)):
+    doc = await db.users.find_one({"user_id": user.user_id})
+    if not doc or not verify_password(body.current_password, doc.get("password", "")):
+        raise HTTPException(400, "Current password is incorrect")
+    if len(body.new_password) < 6:
+        raise HTTPException(400, "New password must be at least 6 characters")
+    await db.users.update_one(
+        {"user_id": user.user_id},
+        {"$set": {"password": hash_password(body.new_password)}},
+    )
+    return {"ok": True}
 
 # ============ SERVICE ROUTES ============
 @api_router.get("/services", response_model=List[Service])

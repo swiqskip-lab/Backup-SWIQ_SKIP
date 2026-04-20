@@ -161,12 +161,6 @@ export default function ServiceDetail() {
                 <Text style={styles.codeLabel}>PROVIDER CODE</Text>
                 <Text style={styles.codeValue} testID="service-client-code">{service.client_code}</Text>
                 <Text style={styles.codeHint}>Share so others can book instantly</Text>
-                <Image
-                  testID="service-barcode"
-                  source={{ uri: `https://barcodeapi.org/api/code128/${encodeURIComponent(service.client_code)}` }}
-                  style={styles.barcode}
-                  resizeMode="contain"
-                />
               </View>
               <Image
                 source={{ uri: `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(service.client_code)}` }}
@@ -432,7 +426,7 @@ const styles = StyleSheet.create({
   slotTime: { fontSize: 13, color: COLORS.textMain, fontWeight: '500' },
   slotBooked: { fontSize: 9, color: COLORS.textMuted, marginTop: 2 },
   slotEmpty: { color: COLORS.textMuted, fontSize: 13, marginTop: SPACING.md, textAlign: 'center' },
-  barcode: { width: '100%', height: 48, marginTop: 6, backgroundColor: '#fff', borderRadius: 4 },
+  barcode: { display: 'none', width: 0, height: 0 },
   actionRow: { flexDirection: 'row', gap: 8, marginTop: SPACING.sm, flexWrap: 'wrap' },
   actionPill: {
     flexDirection: 'row', alignItems: 'center', gap: 6,

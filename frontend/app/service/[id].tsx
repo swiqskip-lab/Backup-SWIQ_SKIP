@@ -11,6 +11,7 @@ import {
   Animated,
   Modal,
   Linking,
+  Share,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -159,51 +160,53 @@ export default function ServiceDetail() {
             <View style={styles.codeCard}>
               <View style={{ flex: 1 }}>
                 <Text style={styles.codeLabel}>PROVIDER CODE</Text>
-                <Text style={styles.codeValue} testID="service-client-code">{service.client_code}</Text>
+                <View style={styles.codeRow}>
+                  <Text style={styles.codeValue} testID="service-client-code">{service.client_code}</Text>
+                  <TouchableOpacity
+                    testID="service-copy-code"
+                    style={styles.copyInline}
+                    onPress={async () => {
+                      await Clipboard.setStringAsync(service.client_code);
+                      Alert.alert('Copied', `Code ${service.client_code} copied`);
+                    }}
+                  >
+                    <Ionicons name="copy-outline" size={16} color={COLORS.accent} />
+                    <Text style={styles.copyInlineText}>Copy</Text>
+                  </TouchableOpacity>
+                </View>
                 <Text style={styles.codeHint}>Share so others can book instantly</Text>
               </View>
-              <Image
-                source={{ uri: `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(service.client_code)}` }}
-                style={styles.qr}
-              />
-              <TouchableOpacity
-                testID="service-copy-code"
-                style={styles.copyBtn}
-                onPress={async () => {
-                  await Clipboard.setStringAsync(service.client_code);
-                  Alert.alert('Copied', `Code ${service.client_code} copied to clipboard`);
-                }}
-              >
-                <Ionicons name="copy-outline" size={18} color={COLORS.primary} />
-              </TouchableOpacity>
+              <View style={styles.qrColumn}>
+                <Image
+                  source={{ uri: `https://api.qrserver.com/v1/create-qr-code/?size=300x300&margin=2&data=${encodeURIComponent(service.client_code)}` }}
+                  style={styles.qr}
+                />
+                <TouchableOpacity
+                  testID="service-share-qr"
+                  style={styles.shareBtn}
+                  onPress={async () => {
+                    const shareUrl = `https://api.qrserver.com/v1/create-qr-code/?size=600x600&margin=2&data=${encodeURIComponent(service.client_code)}`;
+                    try {
+                      await Share.share({
+                        message: `Scan this QR or use code ${service.client_code} to book with ${service.name} on SWIQ.\n${shareUrl}`,
+                        url: shareUrl,
+                        title: `SWIQ · ${service.name}`,
+                      });
+                    } catch {}
+                  }}
+                >
+                  <Ionicons name="share-outline" size={14} color="#fff" />
+                  <Text style={styles.shareText}>Share QR</Text>
+                </TouchableOpacity>
+              </View>
             </View>
           ) : null}
 
-          {/* Contact & directions action row */}
-          <View style={styles.actionRow}>
-            {service.provider_email ? (
-              <TouchableOpacity
-                testID="service-email-btn"
-                style={styles.actionPill}
-                onPress={() => Linking.openURL(`mailto:${service.provider_email}`)}
-              >
-                <Ionicons name="mail-outline" size={14} color={COLORS.primary} />
-                <Text style={styles.actionPillText} numberOfLines={1}>{service.provider_email}</Text>
-              </TouchableOpacity>
-            ) : null}
-            {service.map_url || service.location ? (
-              <TouchableOpacity
-                testID="service-directions-btn"
-                style={[styles.actionPill, { backgroundColor: COLORS.accent }]}
-                onPress={() => Linking.openURL(service.map_url || `https://maps.google.com/?q=${encodeURIComponent(service.location)}`)}
-              >
-                <Ionicons name="navigate-outline" size={14} color="#fff" />
-                <Text style={[styles.actionPillText, { color: '#fff' }]}>Directions</Text>
-              </TouchableOpacity>
-            ) : null}
+          {/* Call + Directions (row) */}
+          <View style={styles.pairRow}>
             <TouchableOpacity
               testID="service-call-btn"
-              style={[styles.actionPill, { backgroundColor: COLORS.statusRunning }]}
+              style={[styles.pairPill, { backgroundColor: COLORS.statusRunning }]}
               onPress={() => {
                 const phone = service.provider_phone || '';
                 if (phone) Linking.openURL(`tel:${phone}`);
@@ -211,10 +214,31 @@ export default function ServiceDetail() {
                 else Alert.alert('No contact on file');
               }}
             >
-              <Ionicons name="call-outline" size={14} color="#fff" />
-              <Text style={[styles.actionPillText, { color: '#fff' }]}>Call now</Text>
+              <Ionicons name="call" size={16} color="#fff" />
+              <Text style={styles.pairText}>Call now</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              testID="service-directions-btn"
+              style={[styles.pairPill, { backgroundColor: COLORS.accent }]}
+              onPress={() => Linking.openURL(service.map_url || `https://maps.google.com/?q=${encodeURIComponent(service.location || service.name)}`)}
+            >
+              <Ionicons name="navigate" size={16} color="#fff" />
+              <Text style={styles.pairText}>Directions</Text>
             </TouchableOpacity>
           </View>
+
+          {/* Email (centered, own line) */}
+          {service.provider_email ? (
+            <TouchableOpacity
+              testID="service-email-btn"
+              style={styles.emailRow}
+              onPress={() => Linking.openURL(`mailto:${service.provider_email}`)}
+            >
+              <Ionicons name="mail-outline" size={14} color={COLORS.accent} />
+              <Text style={styles.emailText} numberOfLines={1}>{service.provider_email}</Text>
+            </TouchableOpacity>
+          ) : null}
 
           {service.gallery && service.gallery.length > 0 ? (
             <>
@@ -389,18 +413,41 @@ const styles = StyleSheet.create({
     flexDirection: 'row', alignItems: 'center', gap: SPACING.md,
     backgroundColor: COLORS.surfaceMuted,
     padding: SPACING.md, borderRadius: RADIUS.input,
-    marginTop: SPACING.sm, position: 'relative',
+    marginTop: SPACING.sm,
   },
   codeLabel: { fontSize: 10, letterSpacing: 2, color: COLORS.textMuted, fontWeight: '700' },
-  codeValue: { fontSize: 24, fontWeight: '800', color: COLORS.primary, letterSpacing: 2, marginTop: 4 },
-  codeHint: { fontSize: 11, color: COLORS.textMuted, marginTop: 2 },
-  qr: { width: 64, height: 64, backgroundColor: '#fff', borderRadius: 6 },
-  copyBtn: {
-    position: 'absolute', top: 8, right: 8,
-    width: 32, height: 32, borderRadius: 16,
-    alignItems: 'center', justifyContent: 'center',
-    backgroundColor: COLORS.surface,
+  codeRow: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, marginTop: 4, flexWrap: 'wrap' },
+  codeValue: { fontSize: 24, fontWeight: '800', color: COLORS.primary, letterSpacing: 2 },
+  codeHint: { fontSize: 11, color: COLORS.textMuted, marginTop: 4 },
+  copyInline: {
+    flexDirection: 'row', alignItems: 'center', gap: 4,
+    paddingHorizontal: 10, paddingVertical: 4,
+    borderRadius: RADIUS.pill, backgroundColor: COLORS.surface,
+    borderWidth: 1, borderColor: COLORS.border,
   },
+  copyInlineText: { fontSize: 11, color: COLORS.accent, fontWeight: '600' },
+  qrColumn: { alignItems: 'center', gap: 6 },
+  qr: { width: 96, height: 96, backgroundColor: '#fff', borderRadius: 6 },
+  shareBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: 4,
+    paddingHorizontal: 10, paddingVertical: 5,
+    borderRadius: RADIUS.pill, backgroundColor: COLORS.primary,
+  },
+  shareText: { fontSize: 11, color: '#fff', fontWeight: '600' },
+  copyBtn: { display: 'none', width: 0, height: 0 },
+  pairRow: { flexDirection: 'row', gap: SPACING.sm, marginTop: SPACING.sm },
+  pairPill: {
+    flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
+    gap: 8, paddingVertical: 12, borderRadius: RADIUS.pill,
+  },
+  pairText: { color: '#fff', fontSize: 14, fontWeight: '700' },
+  emailRow: {
+    alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 6,
+    paddingHorizontal: 14, paddingVertical: 8,
+    borderRadius: RADIUS.pill, borderWidth: 1, borderColor: COLORS.border,
+    backgroundColor: COLORS.surface, marginTop: 8,
+  },
+  emailText: { fontSize: 13, fontWeight: '500', color: COLORS.accent },
   calendarBox: { marginTop: SPACING.md, gap: SPACING.sm },
   calendarHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   calTitle: { fontSize: 11, letterSpacing: 1.5, color: COLORS.textMuted, fontWeight: '700' },

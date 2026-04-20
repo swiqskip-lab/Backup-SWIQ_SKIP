@@ -19,6 +19,7 @@ import { useRouter, useFocusEffect } from 'expo-router';
 import { useAuth, apiRequest, BACKEND } from '../../auth';
 import { COLORS, SPACING, RADIUS } from '../../theme';
 import { Ionicons } from '@expo/vector-icons';
+import { to12h, prettyDate } from '../../utils/time';
 
 interface Appt {
   appointment_id: string;
@@ -216,8 +217,8 @@ export default function MyQueue() {
                 <View style={styles.scheduledBox}>
                   <Ionicons name="calendar-outline" size={24} color={COLORS.primary} />
                   <View style={{ flex: 1, marginLeft: SPACING.sm }}>
-                    <Text style={styles.schedDate}>{a.scheduled_date}</Text>
-                    <Text style={styles.schedTime}>{a.scheduled_time}</Text>
+                    <Text style={styles.schedDate}>{prettyDate(a.scheduled_date)}</Text>
+                    <Text style={styles.schedTime}>{to12h(a.scheduled_time)}</Text>
                   </View>
                   <Text style={styles.tokenText}>#{a.queue_number}</Text>
                 </View>

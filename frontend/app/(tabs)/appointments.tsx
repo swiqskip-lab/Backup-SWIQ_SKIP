@@ -13,6 +13,7 @@ import { useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { apiRequest, useAuth } from '../../auth';
 import { COLORS, SPACING, RADIUS } from '../../theme';
+import { to12h, prettyDate } from '../../utils/time';
 
 interface Appointment {
   appointment_id: string;
@@ -155,7 +156,7 @@ export default function History() {
             const st = statusStyle(a.status);
             const svc = services[a.service_id] || {};
             const whenText = a.scheduled_date && a.scheduled_time
-              ? `${a.scheduled_date} · ${a.scheduled_time}`
+              ? `${prettyDate(a.scheduled_date)} · ${to12h(a.scheduled_time)}`
               : new Date(a.booked_at).toLocaleString();
             return (
               <View key={a.appointment_id} style={styles.card} testID={`appt-${a.appointment_id}`}>

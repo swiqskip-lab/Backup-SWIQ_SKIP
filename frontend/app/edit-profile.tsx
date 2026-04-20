@@ -19,6 +19,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { apiRequest, useAuth } from '../auth';
 import { COLORS, SPACING, RADIUS } from '../theme';
+import TimePickerField from '../components/TimePickerField';
 
 const CATEGORIES = ['clinic', 'salon', 'generic'];
 
@@ -278,27 +279,21 @@ export default function EditProfile() {
 
                 <Text style={styles.label}>WORKING HOURS (DAILY ROUTINE)</Text>
                 <Text style={styles.hint}>Customers will only see slots between these times. Update "Unavailable dates" on the Staff Dashboard for one-off days off.</Text>
-                <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
+                <View style={{ flexDirection: 'row', gap: 8, marginTop: 4, alignItems: 'flex-end' }}>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.miniLabel}>START</Text>
-                    <TextInput
+                    <TimePickerField
                       testID="edit-profile-hours-start"
+                      label="START"
                       value={svc.working_hours_start || '09:00'}
-                      onChangeText={(t) => updateSvc({ working_hours_start: t })}
-                      style={styles.input}
-                      placeholder="09:00"
-                      placeholderTextColor={COLORS.textMuted}
+                      onChange={(t) => updateSvc({ working_hours_start: t })}
                     />
                   </View>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.miniLabel}>END</Text>
-                    <TextInput
+                    <TimePickerField
                       testID="edit-profile-hours-end"
+                      label="END"
                       value={svc.working_hours_end || '18:00'}
-                      onChangeText={(t) => updateSvc({ working_hours_end: t })}
-                      style={styles.input}
-                      placeholder="18:00"
-                      placeholderTextColor={COLORS.textMuted}
+                      onChange={(t) => updateSvc({ working_hours_end: t })}
                     />
                   </View>
                   <View style={{ flex: 1 }}>

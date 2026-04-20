@@ -19,6 +19,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import { apiRequest, BACKEND, useAuth } from '../../auth';
 import { COLORS, SPACING, RADIUS } from '../../theme';
+import { to12h, prettyDate } from '../../utils/time';
 
 export default function StaffDashboard() {
   const { user, token } = useAuth();
@@ -33,12 +34,16 @@ export default function StaffDashboard() {
   const [walkInPhone, setWalkInPhone] = useState('');
   const [walkInDate, setWalkInDate] = useState('');
   const [walkInTime, setWalkInTime] = useState('');
+  const [walkInSlots, setWalkInSlots] = useState<any[]>([]);
+  const [walkInSlotsLoading, setWalkInSlotsLoading] = useState(false);
   const [bookingsDate, setBookingsDate] = useState<string>(new Date().toISOString().slice(0, 10));
   const [bookings, setBookings] = useState<any[]>([]);
   const [selectedAppt, setSelectedAppt] = useState<any | null>(null);
   const [apptUser, setApptUser] = useState<any | null>(null);
   const [rescheduleDate, setRescheduleDate] = useState<string>('');
   const [rescheduleTime, setRescheduleTime] = useState<string>('');
+  const [rescheduleSlots, setRescheduleSlots] = useState<any[]>([]);
+  const [rescheduleSlotsLoading, setRescheduleSlotsLoading] = useState(false);
   const [slotEditorDate, setSlotEditorDate] = useState<string | null>(null);
   const [slotEditorSlots, setSlotEditorSlots] = useState<any[]>([]);
   const [stats, setStats] = useState<any>(null);
@@ -135,11 +140,26 @@ export default function StaffDashboard() {
         method: 'POST',
         body: JSON.stringify(body),
       }, token);
-      setWalkInName(''); setWalkInPhone(''); setWalkInDate(''); setWalkInTime('');
+      setWalkInName(''); setWalkInPhone(''); setWalkInDate(''); setWalkInTime(''); setWalkInSlots([]);
       setWalkInModal(false);
       loadBookings();
     } catch (e: any) {
       Alert.alert('Error', e.message);
+    }
+  };
+
+  const loadWalkInSlots = async (iso: string) => {
+    if (!selected) return;
+    setWalkInDate(iso);
+    setWalkInTime('');
+    setWalkInSlotsLoading(true);
+    try {
+      const r = await apiRequest(`/services/${selected}/slots?date=${iso}`, { method: 'GET' }, token);
+      setWalkInSlots(r.available ? r.slots : []);
+    } catch {
+      setWalkInSlots([]);
+    } finally {
+      setWalkInSlotsLoading(false);
     }
   };
 
@@ -205,11 +225,27 @@ export default function StaffDashboard() {
 
   useEffect(() => { loadBookings(); }, [loadBookings]);
 
+  const loadRescheduleSlots = async (iso: string) => {
+    if (!selected) return;
+    setRescheduleDate(iso);
+    setRescheduleTime('');
+    setRescheduleSlotsLoading(true);
+    try {
+      const r = await apiRequest(`/services/${selected}/slots?date=${iso}`, { method: 'GET' }, token);
+      setRescheduleSlots(r.available ? r.slots : []);
+    } catch {
+      setRescheduleSlots([]);
+    } finally {
+      setRescheduleSlotsLoading(false);
+    }
+  };
+
   const openApptDetail = async (a: any) => {
     setSelectedAppt(a);
     setApptUser(null);
-    setRescheduleDate(a.scheduled_date || '');
-    setRescheduleTime(a.scheduled_time || '');
+    setRescheduleDate('');
+    setRescheduleTime('');
+    setRescheduleSlots([]);
     if (a.user_id && !a.user_id.startsWith('walkin_')) {
       try {
         const u = await apiRequest(`/users/${a.user_id}`, { method: 'GET' }, token);
@@ -256,7 +292,7 @@ export default function StaffDashboard() {
       }, token);
       setSelectedAppt(null);
       loadBookings();
-      Alert.alert('Rescheduled', `Appointment moved to ${rescheduleDate} at ${rescheduleTime}`);
+      Alert.alert('Rescheduled', `Appointment moved to ${prettyDate(rescheduleDate)} at ${to12h(rescheduleTime)}`);
     } catch (e: any) {
       Alert.alert('Error', e.message);
     }
@@ -486,7 +522,7 @@ export default function StaffDashboard() {
               onPress={() => openApptDetail(a)}
             >
               <View style={styles.bookingTimeBox}>
-                <Text style={styles.bookingTime}>{a.scheduled_time || '—'}</Text>
+                <Text style={styles.bookingTime}>{a.scheduled_time ? to12h(a.scheduled_time) : '—'}</Text>
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={styles.bookingName}>{a.user_name}</Text>
@@ -608,26 +644,75 @@ export default function StaffDashboard() {
               style={styles.modalInput}
               keyboardType="phone-pad"
             />
-            <Text style={styles.modalSub}>Schedule for later (leave blank to add to live queue now)</Text>
-            <View style={{ flexDirection: 'row', gap: 8 }}>
-              <TextInput
-                testID="staff-walkin-date-input"
-                value={walkInDate}
-                onChangeText={setWalkInDate}
-                placeholder="YYYY-MM-DD"
-                placeholderTextColor={COLORS.textMuted}
-                style={[styles.modalInput, { flex: 2 }]}
-              />
-              <TextInput
-                testID="staff-walkin-time-input"
-                value={walkInTime}
-                onChangeText={setWalkInTime}
-                placeholder="HH:MM"
-                placeholderTextColor={COLORS.textMuted}
-                style={[styles.modalInput, { flex: 1 }]}
-                onSubmitEditing={addWalkIn}
-              />
-            </View>
+            <Text style={styles.modalSub}>Pick a date + slot (leave blank to add to live queue now)</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ gap: 6 }}>
+              {Array.from({ length: 14 }).map((_, i) => {
+                const d = new Date();
+                d.setDate(d.getDate() + i);
+                const iso = d.toISOString().slice(0, 10);
+                const off = (service?.unavailable_dates || []).includes(iso);
+                const active = walkInDate === iso;
+                return (
+                  <TouchableOpacity
+                    key={iso}
+                    testID={`staff-walkin-date-${iso}`}
+                    disabled={off}
+                    onPress={() => loadWalkInSlots(iso)}
+                    style={[styles.dayPill, active && styles.dayPillActive, off && { opacity: 0.4 }]}
+                  >
+                    <Text style={[styles.dayDow, active && { color: '#fff' }]}>
+                      {d.toLocaleDateString('en', { weekday: 'short' }).toUpperCase()}
+                    </Text>
+                    <Text style={[styles.dayNum, active && { color: '#fff' }]}>{d.getDate()}</Text>
+                    <Text style={[styles.dayMon, active && { color: '#fff' }]}>
+                      {d.toLocaleDateString('en', { month: 'short' }).toUpperCase()}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+            {walkInSlotsLoading ? (
+              <ActivityIndicator color={COLORS.primary} style={{ marginTop: 12 }} />
+            ) : walkInDate && walkInSlots.length > 0 ? (
+              <>
+                <View style={styles.legendRow}>
+                  <View style={styles.legendItem}><View style={[styles.legendDot, { backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border }]} /><Text style={styles.legendText}>Available</Text></View>
+                  <View style={styles.legendItem}><View style={[styles.legendDot, { backgroundColor: COLORS.primary }]} /><Text style={styles.legendText}>Selected</Text></View>
+                  <View style={styles.legendItem}><View style={[styles.legendDot, { backgroundColor: COLORS.statusDelayedBg, borderWidth: 1, borderColor: COLORS.statusDelayed }]} /><Text style={styles.legendText}>Booked</Text></View>
+                </View>
+                <ScrollView style={{ maxHeight: 200 }}>
+                  <View style={styles.slotGridLarge}>
+                    {walkInSlots.map((s: any) => {
+                      const active = walkInTime === s.time;
+                      return (
+                        <TouchableOpacity
+                          key={s.time}
+                          testID={`staff-walkin-slot-${s.time}`}
+                          disabled={!s.available}
+                          onPress={() => setWalkInTime(s.time)}
+                          style={[
+                            styles.slotLarge,
+                            active && styles.slotLargeActive,
+                            !s.available && styles.slotLargeBooked,
+                          ]}
+                        >
+                          <Text style={[
+                            styles.slotLargeTime,
+                            active && { color: '#fff' },
+                            !s.available && { color: COLORS.statusDelayed },
+                          ]}>
+                            {to12h(s.time)}
+                          </Text>
+                          {!s.available ? <Text style={styles.slotLargeTag}>Booked</Text> : null}
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </ScrollView>
+              </>
+            ) : walkInDate && !walkInSlotsLoading ? (
+              <Text style={styles.hintRow}>Provider unavailable on this date.</Text>
+            ) : null}
             <View style={styles.modalActions}>
               <TouchableOpacity
                 style={styles.modalCancel}
@@ -665,31 +750,91 @@ export default function StaffDashboard() {
                 ) : null}
                 {apptUser?.address ? <Text style={styles.modalSub}>{apptUser.address}</Text> : null}
                 <Text style={styles.apptBadge}>
-                  Token #{selectedAppt.queue_number} · {selectedAppt.scheduled_time || 'live queue'} · {selectedAppt.status}
+                  Token #{selectedAppt.queue_number} · {selectedAppt.scheduled_time ? to12h(selectedAppt.scheduled_time) : 'live queue'} · {selectedAppt.status}
                 </Text>
                 {selectedAppt.cancellation_reason ? (
                   <Text style={styles.cancelReasonText}>Reason: {selectedAppt.cancellation_reason}</Text>
                 ) : null}
 
-                <Text style={styles.label}>RESCHEDULE TO</Text>
-                <View style={{ flexDirection: 'row', gap: 8 }}>
-                  <TextInput
-                    testID="staff-resched-date"
-                    value={rescheduleDate}
-                    onChangeText={setRescheduleDate}
-                    placeholder="YYYY-MM-DD"
-                    placeholderTextColor={COLORS.textMuted}
-                    style={[styles.modalInput, { flex: 2 }]}
-                  />
-                  <TextInput
-                    testID="staff-resched-time"
-                    value={rescheduleTime}
-                    onChangeText={setRescheduleTime}
-                    placeholder="HH:MM"
-                    placeholderTextColor={COLORS.textMuted}
-                    style={[styles.modalInput, { flex: 1 }]}
-                  />
-                </View>
+                <Text style={styles.label}>RESCHEDULE · PICK A NEW DATE</Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ gap: 6 }}>
+                  {Array.from({ length: 30 }).map((_, i) => {
+                    const d = new Date();
+                    d.setDate(d.getDate() + i);
+                    const iso = d.toISOString().slice(0, 10);
+                    const off = (service?.unavailable_dates || []).includes(iso);
+                    const active = rescheduleDate === iso;
+                    return (
+                      <TouchableOpacity
+                        key={iso}
+                        testID={`staff-resched-date-${iso}`}
+                        disabled={off}
+                        onPress={() => loadRescheduleSlots(iso)}
+                        style={[styles.dayPill, active && styles.dayPillActive, off && { opacity: 0.4 }]}
+                      >
+                        <Text style={[styles.dayDow, active && { color: '#fff' }]}>
+                          {d.toLocaleDateString('en', { weekday: 'short' }).toUpperCase()}
+                        </Text>
+                        <Text style={[styles.dayNum, active && { color: '#fff' }]}>{d.getDate()}</Text>
+                        <Text style={[styles.dayMon, active && { color: '#fff' }]}>
+                          {d.toLocaleDateString('en', { month: 'short' }).toUpperCase()}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+
+                {rescheduleDate ? (
+                  <>
+                    <Text style={styles.label}>PICK A NEW TIME</Text>
+                    {rescheduleSlotsLoading ? (
+                      <ActivityIndicator color={COLORS.primary} style={{ marginTop: 12 }} />
+                    ) : rescheduleSlots.length === 0 ? (
+                      <Text style={styles.hintRow}>Provider unavailable on this date.</Text>
+                    ) : (
+                      <>
+                        <View style={styles.legendRow}>
+                          <View style={styles.legendItem}><View style={[styles.legendDot, { backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border }]} /><Text style={styles.legendText}>Available</Text></View>
+                          <View style={styles.legendItem}><View style={[styles.legendDot, { backgroundColor: COLORS.primary }]} /><Text style={styles.legendText}>Selected</Text></View>
+                          <View style={styles.legendItem}><View style={[styles.legendDot, { backgroundColor: COLORS.statusDelayedBg, borderWidth: 1, borderColor: COLORS.statusDelayed }]} /><Text style={styles.legendText}>Booked</Text></View>
+                        </View>
+                        <ScrollView style={{ maxHeight: 200 }}>
+                          <View style={styles.slotGridLarge}>
+                            {rescheduleSlots.map((s: any) => {
+                              const active = rescheduleTime === s.time;
+                              return (
+                                <TouchableOpacity
+                                  key={s.time}
+                                  testID={`staff-resched-slot-${s.time}`}
+                                  disabled={!s.available}
+                                  onPress={() => setRescheduleTime(s.time)}
+                                  style={[
+                                    styles.slotLarge,
+                                    active && styles.slotLargeActive,
+                                    !s.available && styles.slotLargeBooked,
+                                  ]}
+                                >
+                                  <Text style={[
+                                    styles.slotLargeTime,
+                                    active && { color: '#fff' },
+                                    !s.available && { color: COLORS.statusDelayed },
+                                  ]}>
+                                    {to12h(s.time)}
+                                  </Text>
+                                  {!s.available ? (
+                                    <Text style={styles.slotLargeTag}>Booked</Text>
+                                  ) : null}
+                                </TouchableOpacity>
+                              );
+                            })}
+                          </View>
+                        </ScrollView>
+                      </>
+                    )}
+                  </>
+                ) : (
+                  <Text style={styles.hintRow}>Tap a date above to see available time slots.</Text>
+                )}
 
                 <View style={styles.modalActions}>
                   <TouchableOpacity
@@ -701,11 +846,13 @@ export default function StaffDashboard() {
                   </TouchableOpacity>
                   <TouchableOpacity
                     testID="staff-appt-resched-btn"
-                    style={styles.modalConfirm}
+                    style={[styles.modalConfirm, (!rescheduleDate || !rescheduleTime) && { opacity: 0.5 }]}
                     onPress={staffReschedule}
                     disabled={!rescheduleDate || !rescheduleTime}
                   >
-                    <Text style={styles.modalConfirmText}>Reschedule</Text>
+                    <Text style={styles.modalConfirmText}>
+                      {rescheduleDate && rescheduleTime ? `Reschedule to ${to12h(rescheduleTime)}` : 'Reschedule'}
+                    </Text>
                   </TouchableOpacity>
                 </View>
               </>
@@ -720,7 +867,7 @@ export default function StaffDashboard() {
           <TouchableOpacity style={styles.modalBackdrop} activeOpacity={1} onPress={() => setSlotEditorDate(null)} />
           <View style={[styles.modalCard, { maxHeight: '80%' }]}>
             <View style={styles.modalHandle} />
-            <Text style={styles.modalTitle}>Slots · {slotEditorDate}</Text>
+            <Text style={styles.modalTitle}>Slots · {prettyDate(slotEditorDate)}</Text>
             <Text style={styles.modalSub}>Tap a slot to block/unblock it for customers.</Text>
             <ScrollView>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
@@ -735,7 +882,7 @@ export default function StaffDashboard() {
                     ]}
                     onPress={() => toggleSlotBlocked(s.time)}
                   >
-                    <Text style={[styles.slotEditTime, s.blocked && { color: '#fff' }]}>{s.time}</Text>
+                    <Text style={[styles.slotEditTime, s.blocked && { color: '#fff' }]}>{to12h(s.time)}</Text>
                     {s.booked > 0 ? <Text style={styles.slotEditBooked}>{s.booked}/{s.capacity}</Text> : null}
                   </TouchableOpacity>
                 ))}
@@ -879,13 +1026,29 @@ const styles = StyleSheet.create({
     borderRadius: 3, backgroundColor: COLORS.statusPaused,
   },
   dayPill: {
-    width: 56, paddingVertical: 8, alignItems: 'center',
+    width: 64, paddingVertical: 10, alignItems: 'center',
     borderRadius: RADIUS.input, borderWidth: 1, borderColor: COLORS.border,
     backgroundColor: COLORS.surface,
   },
   dayPillActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
   dayDow: { fontSize: 9, letterSpacing: 1, color: COLORS.textMuted, fontWeight: '600' },
-  dayNum: { fontSize: 18, fontWeight: '700', color: COLORS.primary, marginTop: 2 },
+  dayNum: { fontSize: 20, fontWeight: '700', color: COLORS.primary, marginTop: 2 },
+  dayMon: { fontSize: 9, letterSpacing: 1, color: COLORS.textMuted, fontWeight: '600', marginTop: 2 },
+  slotGridLarge: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: SPACING.sm },
+  slotLarge: {
+    minWidth: 92, paddingHorizontal: 12, paddingVertical: 12,
+    borderRadius: RADIUS.input, borderWidth: 1, borderColor: COLORS.border,
+    backgroundColor: COLORS.surface, alignItems: 'center', justifyContent: 'center',
+  },
+  slotLargeActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
+  slotLargeBooked: { backgroundColor: COLORS.statusDelayedBg, borderColor: COLORS.statusDelayed },
+  slotLargeTime: { fontSize: 14, fontWeight: '700', color: COLORS.primary, letterSpacing: 0.3 },
+  slotLargeTag: { fontSize: 9, color: COLORS.statusDelayed, marginTop: 2, fontWeight: '700', letterSpacing: 0.5 },
+  legendRow: { flexDirection: 'row', gap: SPACING.md, marginTop: SPACING.sm, flexWrap: 'wrap' },
+  legendItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  legendDot: { width: 12, height: 12, borderRadius: 3 },
+  legendText: { fontSize: 11, color: COLORS.textMuted, fontWeight: '600' },
+  hintRow: { fontSize: 12, color: COLORS.textMuted, marginTop: SPACING.md, textAlign: 'center', fontStyle: 'italic' },
   bookingRow: {
     flexDirection: 'row', alignItems: 'center', gap: SPACING.md,
     padding: SPACING.sm, backgroundColor: COLORS.surface,

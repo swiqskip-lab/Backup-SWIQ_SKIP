@@ -19,6 +19,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import { apiRequest, BACKEND, useAuth } from '../../auth';
 import { COLORS, SPACING, RADIUS } from '../../theme';
+import { to12h, prettyDate } from '../../utils/time';
 
 export default function ServiceDetail() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -104,7 +105,7 @@ export default function ServiceDetail() {
         method: 'POST',
         body: JSON.stringify(body),
       }, token);
-      const msg = selectedDate ? `Booked for ${selectedDate} at ${selectedSlot}` : 'You have joined the live queue';
+      const msg = selectedDate ? `Booked for ${prettyDate(selectedDate)} at ${to12h(selectedSlot)}` : 'You have joined the live queue';
       setBookedSuccess(msg);
       successScale.setValue(0);
       Animated.spring(successScale, { toValue: 1, friction: 5, useNativeDriver: true }).start();
@@ -324,9 +325,9 @@ export default function ServiceDetail() {
                       style={[styles.slotCell, active && styles.slotCellActive, !s.available && styles.slotCellDisabled]}
                     >
                       <Text style={[styles.slotTime, active && { color: '#fff' }, !s.available && { color: COLORS.textMuted }]}>
-                        {s.time}
+                        {to12h(s.time)}
                       </Text>
-                      {!s.available ? <Text style={styles.slotBooked}>Full</Text> : null}
+                      {!s.available ? <Text style={styles.slotBooked}>Booked</Text> : null}
                     </TouchableOpacity>
                   );
                 })}
@@ -348,7 +349,7 @@ export default function ServiceDetail() {
             {booking ? <ActivityIndicator color="#fff" /> : (
               <Text style={styles.bookBtnText}>
                 {status === 'closed' ? 'Service closed' :
-                  selectedDate && selectedSlot ? `Book ${selectedDate} at ${selectedSlot}` :
+                  selectedDate && selectedSlot ? `Book ${prettyDate(selectedDate)} at ${to12h(selectedSlot)}` :
                   `Join live queue · Token #${(snap?.queue?.length ?? 0) + 1}`}
               </Text>
             )}

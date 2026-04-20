@@ -210,7 +210,12 @@ export default function ServiceDetail() {
             <TouchableOpacity
               testID="service-call-btn"
               style={[styles.actionPill, { backgroundColor: COLORS.statusRunning }]}
-              onPress={() => service.provider_email ? Linking.openURL(`tel:${service.provider_email}`) : Alert.alert('No phone on file')}
+              onPress={() => {
+                const phone = service.provider_phone || '';
+                if (phone) Linking.openURL(`tel:${phone}`);
+                else if (service.provider_email) Linking.openURL(`mailto:${service.provider_email}?subject=Appointment%20question`);
+                else Alert.alert('No contact on file');
+              }}
             >
               <Ionicons name="call-outline" size={14} color="#fff" />
               <Text style={[styles.actionPillText, { color: '#fff' }]}>Call now</Text>

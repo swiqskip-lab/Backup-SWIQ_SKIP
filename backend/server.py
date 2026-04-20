@@ -71,19 +71,22 @@ class Service(BaseModel):
     service_id: str
     name: str
     category: str  # clinic | salon | generic
-    provider_name: str  # Dr. Smith / Stylist Jane
+    provider_name: str
+    provider_email: str = ""
     description: str
     image_url: str
+    gallery: List[str] = Field(default_factory=list)  # extra images / video URLs or base64
     avg_minutes_per_person: int = 15
-    status: str = "running"  # running | paused | closed
+    status: str = "running"
     location: str = ""
+    map_url: str = ""  # Google Maps URL or place query
     client_code: str = ""
     working_hours_start: str = "09:00"
     working_hours_end: str = "18:00"
     slot_minutes: int = 15
     slot_capacity: int = 1
-    unavailable_dates: List[str] = Field(default_factory=list)  # ["2026-05-10", ...]
-    unavailable_slots: Dict[str, List[str]] = Field(default_factory=dict)  # {"2026-05-10": ["10:00", "10:15"]}
+    unavailable_dates: List[str] = Field(default_factory=list)
+    unavailable_slots: Dict[str, List[str]] = Field(default_factory=dict)
     created_at: datetime
 
 class AvailabilityUpdateIn(BaseModel):
@@ -93,6 +96,10 @@ class AvailabilityUpdateIn(BaseModel):
     slot_capacity: Optional[int] = None
     unavailable_dates: Optional[List[str]] = None
     unavailable_slots: Optional[Dict[str, List[str]]] = None
+    provider_email: Optional[str] = None
+    map_url: Optional[str] = None
+    gallery: Optional[List[str]] = None
+    description: Optional[str] = None
 
 class ServiceCreate(BaseModel):
     name: str
@@ -364,6 +371,39 @@ async def update_availability(service_id: str, body: AvailabilityUpdateIn, user:
     if not res:
         raise HTTPException(404, "Service not found")
     return Service(**res)
+
+@api_router.get("/services/{service_id}/stats")
+async def service_stats(service_id: str, date: str, user: User = Depends(require_staff)):
+    """Daily stats for a service: attended (done), cancelled, skipped, waiting, total."""
+    day_start = datetime.fromisoformat(date).replace(tzinfo=timezone.utc)
+    day_end = day_start + timedelta(days=1)
+    docs = await db.appointments.find({
+        "service_id": service_id,
+        "$or": [
+            {"scheduled_date": date},
+            {"scheduled_date": None, "booked_at": {"$gte": day_start, "$lt": day_end}},
+        ],
+    }, {"_id": 0, "status": 1, "cancelled_by": 1}).to_list(1000)
+    counts = {"attended": 0, "cancelled_by_customer": 0, "cancelled_by_staff": 0, "skipped": 0, "waiting": 0, "scheduled": 0, "serving": 0, "total": len(docs)}
+    for d in docs:
+        s = d.get("status")
+        if s == "done":
+            counts["attended"] += 1
+        elif s == "cancelled":
+            if d.get("cancelled_by") == "staff":
+                counts["cancelled_by_staff"] += 1
+            else:
+                counts["cancelled_by_customer"] += 1
+        elif s == "skipped":
+            counts["skipped"] += 1
+        elif s == "waiting":
+            counts["waiting"] += 1
+        elif s == "serving":
+            counts["serving"] += 1
+        elif s == "scheduled":
+            counts["scheduled"] += 1
+    counts["no_show"] = counts["cancelled_by_customer"] + counts["skipped"]
+    return {"date": date, "service_id": service_id, **counts}
 
 @api_router.get("/services/{service_id}/slots")
 async def get_slots(service_id: str, date: str):
@@ -671,50 +711,73 @@ async def seed():
             "name": "City Health Clinic",
             "category": "clinic",
             "provider_name": "Dr. Sarah Chen",
+            "provider_email": "sarah.chen@cityhealth.demo",
             "description": "General physician consultation. Walk-ins welcome.",
             "image_url": "https://images.pexels.com/photos/5619462/pexels-photo-5619462.jpeg?auto=compress&cs=tinysrgb&w=940",
+            "gallery": [
+                "https://images.pexels.com/photos/40568/medical-appointment-doctor-healthcare-40568.jpeg?auto=compress&cs=tinysrgb&w=940",
+                "https://images.pexels.com/photos/4173251/pexels-photo-4173251.jpeg?auto=compress&cs=tinysrgb&w=940",
+            ],
             "avg_minutes_per_person": 12,
-            "location": "Downtown",
+            "location": "Downtown · 12 Market Street",
+            "map_url": "https://maps.google.com/?q=12+Market+Street+Downtown",
         },
         {
             "service_id": "svc_demo_dental",
             "name": "Bright Smile Dental",
             "category": "clinic",
             "provider_name": "Dr. Marcus Wei",
+            "provider_email": "marcus@brightsmile.demo",
             "description": "Dental checkups and cleaning.",
             "image_url": "https://images.pexels.com/photos/3779705/pexels-photo-3779705.jpeg?auto=compress&cs=tinysrgb&w=940",
+            "gallery": [
+                "https://images.pexels.com/photos/3845810/pexels-photo-3845810.jpeg?auto=compress&cs=tinysrgb&w=940",
+            ],
             "avg_minutes_per_person": 25,
-            "location": "Midtown",
+            "location": "Midtown · 400 Park Ave",
+            "map_url": "https://maps.google.com/?q=400+Park+Ave+Midtown",
         },
         {
             "service_id": "svc_demo_salon",
             "name": "Loom Hair Studio",
             "category": "salon",
             "provider_name": "Stylist Jamie",
+            "provider_email": "jamie@loomhair.demo",
             "description": "Haircut, styling, and color.",
             "image_url": "https://images.pexels.com/photos/7195799/pexels-photo-7195799.jpeg?auto=compress&cs=tinysrgb&w=940",
+            "gallery": [
+                "https://images.pexels.com/photos/3993323/pexels-photo-3993323.jpeg?auto=compress&cs=tinysrgb&w=940",
+                "https://images.pexels.com/photos/2040189/pexels-photo-2040189.jpeg?auto=compress&cs=tinysrgb&w=940",
+            ],
             "avg_minutes_per_person": 40,
-            "location": "Eastside",
+            "location": "Eastside · 8 Vine Lane",
+            "map_url": "https://maps.google.com/?q=8+Vine+Lane+Eastside",
         },
         {
             "service_id": "svc_demo_barber",
             "name": "Classic Barber Co.",
             "category": "salon",
             "provider_name": "Barber Tom",
+            "provider_email": "tom@classicbarber.demo",
             "description": "Traditional haircut and shave.",
             "image_url": "https://images.pexels.com/photos/1570807/pexels-photo-1570807.jpeg?auto=compress&cs=tinysrgb&w=940",
+            "gallery": [],
             "avg_minutes_per_person": 20,
-            "location": "Westside",
+            "location": "Westside · 22 Oak St",
+            "map_url": "https://maps.google.com/?q=22+Oak+St+Westside",
         },
         {
             "service_id": "svc_demo_rto",
             "name": "Passport Office Window 3",
             "category": "generic",
             "provider_name": "Counter 3",
+            "provider_email": "support@passport.demo",
             "description": "Passport renewal appointments.",
             "image_url": "https://images.pexels.com/photos/34688847/pexels-photo-34688847.jpeg?auto=compress&cs=tinysrgb&w=940",
+            "gallery": [],
             "avg_minutes_per_person": 8,
-            "location": "Govt. Complex",
+            "location": "Govt. Complex · Block C",
+            "map_url": "https://maps.google.com/?q=Govt+Complex+Block+C",
         },
     ]
     for s in sample_services:
@@ -725,12 +788,18 @@ async def seed():
             s["created_at"] = datetime.now(timezone.utc)
             await db.services.insert_one(s)
         else:
-            # Backfill client_code if missing on existing seeded doc
+            # Backfill missing fields on existing seeded doc
+            updates = {}
             if not exists.get("client_code"):
-                await db.services.update_one(
-                    {"service_id": s["service_id"]},
-                    {"$set": {"client_code": gen_client_code(s["category"])}},
-                )
+                updates["client_code"] = gen_client_code(s["category"])
+            if not exists.get("provider_email"):
+                updates["provider_email"] = s.get("provider_email", "")
+            if not exists.get("gallery"):
+                updates["gallery"] = s.get("gallery", [])
+            if not exists.get("map_url"):
+                updates["map_url"] = s.get("map_url", "")
+            if updates:
+                await db.services.update_one({"service_id": s["service_id"]}, {"$set": updates})
 
     # Seed staff + admin
     demo_users = [

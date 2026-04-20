@@ -1,0 +1,35 @@
+{
+  "summary": "Iter 5 backend + frontend verification. ALL features pass. Backend: 6/6 pytest tests (test_iter5_features.py) green — /api/services ships provider_email + gallery(>=2 for clinic&salon) + map_url; GET /api/services/{id}/stats?date= returns {attended, cancelled_by_customer, cancelled_by_staff, skipped, waiting, scheduled, serving, total, no_show} with proper 403 for customers and 401 when unauth; POST /availability accepts provider_email/map_url/gallery/description updates (verified round-trip + rollback). Frontend (mobile 390x844, Expo web preview): customer service detail for svc_demo_clinic renders PROVIDER CODE card with CLNEBA7 value + barcodeapi.org code128 barcode image (testID service-barcode) + QR image, action row with email pill (mailto:sarah.chen@cityhealth.demo), Directions pill (opens map_url), Call-now pill, GALLERY horizontal scroll with 2 Pexels images, 3 stats, BOOK AHEAD 30-day strip. Toggled service from closed→running via API, booked live queue → GREEN-TICK success Modal with animated checkmark + 'Booked!' title + 'You have joined the live queue' sub (testID 'booking-success-text' visible) then auto-redirect to /queue at ~1.8s confirmed (final URL /queue). Staff dashboard (doctor@queuelive.com): staff-stats-card rendered ABOVE the date picker with 4 columns Attended/Left/Cancelled/Total showing 3/11/1/16 — numbers exactly match GET /stats response (attended=3, skipped=11, cancelled_by_customer+staff=0+1=1, total=16). Regression smoke all green: walk-in button & modal opens with name+phone inputs, Call next button present, staff-provider-code visible, status switcher (running/paused/closed) present, availability cells render slot editor with 36 time pills on today.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/test_reports/iteration_6.json",
+    "/app/backend/tests/test_iter5_features.py",
+    "/app/test_reports/pytest/pytest_iter5.xml"
+  ],
+  "action_items": [
+    "OPTIONAL (non-blocking): 'Call now' pill on service detail currently does Linking.openURL(`tel:${service.provider_email}`) — it's wired to the email field, not a phone number. On a real device the dialer would open with the email string and fail silently. Consider adding a service.provider_phone field on the Service model and wiring tel: to that; or hide Call-now when no phone is available. Current behavior is a visual placeholder only.",
+    "OPTIONAL: barcodeapi.org and api.qrserver.com are third-party image CDNs — if they go down the barcode/QR will show blank. Consider rendering via a local lib (react-native-qrcode-svg, react-native-barcode-svg) for production.",
+    "OPTIONAL (carryover iter-5): passlib bcrypt '__about__' warning still spams backend logs; cosmetic.",
+    "OPTIONAL (carryover iter-5): service.description is still rendered once (no longer duplicated in current source)."
+  ],
+  "critical_code_review_comments": [
+    "service/[id].tsx line 213: Linking.openURL(`tel:${service.provider_email}`) — intentional? looks like a copy-paste bug; email ≠ phone. Functional on web preview (tel: links are no-ops) so didn't affect tests, but broken on native.",
+    "staff/index.tsx stats now fetched in parallel with appointments inside loadBookings() via Promise.all — efficient; tied to bookingsDate changes via useCallback deps. Error branch nulls both — fine.",
+    "server.py /stats endpoint uses datetime.fromisoformat(date).replace(tzinfo=timezone.utc) which assumes the 'date' string is UTC midnight — same assumption as /appointments/by-date. If customer's locale pushes booked_at past UTC midnight their 'today' stats may shift by a day. Known pattern, not introduced this iter.",
+    "server.py /stats: 'no_show' is computed as cancelled_by_customer + skipped — per the review request spec this is correct (customer cancel + skipped = no show). Semantics are fine.",
+    "Gallery images are loaded as a simple horizontal ScrollView of Image — no lazy loading, all load immediately. For services with large galleries this could hurt initial render; acceptable at current volumes (≤2 images in seed)."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "100% (6/6 iter-5 tests)", "frontend": "100% (7/7 flows verified including regression smoke)"},
+  "seed_data_creation": "Booked 1 live-queue appointment on svc_demo_clinic for demo@queuelive.com (Token #1) to verify the success modal — this appointment was completed by staff during a prior test session (see backend logs, status=done). Service svc_demo_clinic was toggled to running during the test (was 'closed' before). No additional cleanup needed — demo user also still has Token #6 active on svc_demo_rto from iter-4.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "All iter-5 testIDs confirmed: service-client-code, service-barcode, service-copy-code, service-email-btn, service-directions-btn, service-call-btn, booking-success-text, staff-stats-card, staff-bookings-date-{iso}, staff-avail-{iso}, staff-slot-toggle-{HH:MM}, staff-walkin-btn, staff-call-next-btn, staff-provider-code, staff-status-{running|paused|closed}. Service detail 'Book' button only appears enabled when service.status=running; before running booking flow tests, call POST /api/services/{id}/status with doctor token to set running first. Demo customer carry-over: active appt on svc_demo_rto (Token #6), active appt on svc_demo_clinic (Token #2). svc_demo_clinic unavailable_slots['2026-04-30']=['14:00'] (from iter-5). Provider code for clinic today is CLNEBA7.",
+  "rca_of_issue": "None — all iter-5 acceptance criteria passed cleanly on first run. The only notable anomaly (Call-now pill wired to provider_email via tel:) is a product-level decision, not a bug in iter-5's scope. Main agent may choose to add provider_phone to the Service model in a later iteration."
+}

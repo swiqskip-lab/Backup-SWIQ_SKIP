@@ -39,6 +39,7 @@ export default function StaffDashboard() {
   const [rescheduleTime, setRescheduleTime] = useState<string>('');
   const [slotEditorDate, setSlotEditorDate] = useState<string | null>(null);
   const [slotEditorSlots, setSlotEditorSlots] = useState<any[]>([]);
+  const [stats, setStats] = useState<any>(null);
   const wsRef = useRef<WebSocket | null>(null);
 
   const loadServices = useCallback(async () => {
@@ -167,10 +168,15 @@ export default function StaffDashboard() {
   const loadBookings = useCallback(async () => {
     if (!selected || !bookingsDate) return;
     try {
-      const r = await apiRequest(`/appointments/by-date?service_id=${selected}&date=${bookingsDate}`, { method: 'GET' }, token);
+      const [r, s] = await Promise.all([
+        apiRequest(`/appointments/by-date?service_id=${selected}&date=${bookingsDate}`, { method: 'GET' }, token),
+        apiRequest(`/services/${selected}/stats?date=${bookingsDate}`, { method: 'GET' }, token),
+      ]);
       setBookings(r.appointments || []);
+      setStats(s);
     } catch {
       setBookings([]);
+      setStats(null);
     }
   }, [selected, bookingsDate, token]);
 
@@ -355,6 +361,26 @@ export default function StaffDashboard() {
         </View>
 
         <Text style={styles.sectionTitle}>BOOKINGS · {bookingsDate}</Text>
+        {stats ? (
+          <View style={styles.statsRow} testID="staff-stats-card">
+            <View style={[styles.statBox, { backgroundColor: COLORS.statusRunningBg }]}>
+              <Text style={[styles.statNum, { color: COLORS.statusRunning }]}>{stats.attended || 0}</Text>
+              <Text style={styles.statLbl}>Attended</Text>
+            </View>
+            <View style={[styles.statBox, { backgroundColor: COLORS.statusPausedBg }]}>
+              <Text style={[styles.statNum, { color: COLORS.statusPaused }]}>{stats.skipped || 0}</Text>
+              <Text style={styles.statLbl}>Left</Text>
+            </View>
+            <View style={[styles.statBox, { backgroundColor: COLORS.statusDelayedBg }]}>
+              <Text style={[styles.statNum, { color: COLORS.statusDelayed }]}>{(stats.cancelled_by_customer || 0) + (stats.cancelled_by_staff || 0)}</Text>
+              <Text style={styles.statLbl}>Cancelled</Text>
+            </View>
+            <View style={[styles.statBox, { backgroundColor: COLORS.surfaceMuted }]}>
+              <Text style={[styles.statNum, { color: COLORS.primary }]}>{stats.total || 0}</Text>
+              <Text style={styles.statLbl}>Total</Text>
+            </View>
+          </View>
+        ) : null}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, marginBottom: 8 }}>
           {Array.from({ length: 14 }).map((_, i) => {
             const d = new Date();
@@ -770,4 +796,8 @@ const styles = StyleSheet.create({
   },
   slotEditTime: { fontSize: 12, color: COLORS.textMain, fontWeight: '600' },
   slotEditBooked: { fontSize: 9, color: COLORS.statusPaused, marginTop: 2 },
+  statsRow: { flexDirection: 'row', gap: 6, marginTop: 4 },
+  statBox: { flex: 1, padding: SPACING.sm, borderRadius: RADIUS.input, alignItems: 'center' },
+  statNum: { fontSize: 22, fontWeight: '800' },
+  statLbl: { fontSize: 10, color: COLORS.textMuted, letterSpacing: 1, marginTop: 2 },
 });

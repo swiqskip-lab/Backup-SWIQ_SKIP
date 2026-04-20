@@ -8,6 +8,9 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   Alert,
+  Animated,
+  Modal,
+  Linking,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -29,6 +32,8 @@ export default function ServiceDetail() {
   const [slots, setSlots] = useState<any[]>([]);
   const [slotsLoading, setSlotsLoading] = useState(false);
   const [selectedSlot, setSelectedSlot] = useState<string | null>(null);
+  const [bookedSuccess, setBookedSuccess] = useState<string | null>(null);
+  const successScale = useRef(new Animated.Value(0)).current;
 
   const next30Days = React.useMemo(() => {
     const arr: Date[] = [];
@@ -98,10 +103,14 @@ export default function ServiceDetail() {
         method: 'POST',
         body: JSON.stringify(body),
       }, token);
-      const msg = selectedDate ? `Booked for ${selectedDate} at ${selectedSlot}.` : 'You have joined the live queue.';
-      Alert.alert('Booked!', msg, [
-        { text: 'OK', onPress: () => router.replace(selectedDate ? '/(tabs)/appointments' : '/(tabs)/queue') },
-      ]);
+      const msg = selectedDate ? `Booked for ${selectedDate} at ${selectedSlot}` : 'You have joined the live queue';
+      setBookedSuccess(msg);
+      successScale.setValue(0);
+      Animated.spring(successScale, { toValue: 1, friction: 5, useNativeDriver: true }).start();
+      setTimeout(() => {
+        setBookedSuccess(null);
+        router.replace(selectedDate ? '/(tabs)/appointments' : '/(tabs)/queue');
+      }, 1800);
     } catch (e: any) {
       Alert.alert('Could not book', e.message);
     } finally {
@@ -152,6 +161,12 @@ export default function ServiceDetail() {
                 <Text style={styles.codeLabel}>PROVIDER CODE</Text>
                 <Text style={styles.codeValue} testID="service-client-code">{service.client_code}</Text>
                 <Text style={styles.codeHint}>Share so others can book instantly</Text>
+                <Image
+                  testID="service-barcode"
+                  source={{ uri: `https://barcodeapi.org/api/code128/${encodeURIComponent(service.client_code)}` }}
+                  style={styles.barcode}
+                  resizeMode="contain"
+                />
               </View>
               <Image
                 source={{ uri: `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(service.client_code)}` }}
@@ -168,6 +183,49 @@ export default function ServiceDetail() {
                 <Ionicons name="copy-outline" size={18} color={COLORS.primary} />
               </TouchableOpacity>
             </View>
+          ) : null}
+
+          {/* Contact & directions action row */}
+          <View style={styles.actionRow}>
+            {service.provider_email ? (
+              <TouchableOpacity
+                testID="service-email-btn"
+                style={styles.actionPill}
+                onPress={() => Linking.openURL(`mailto:${service.provider_email}`)}
+              >
+                <Ionicons name="mail-outline" size={14} color={COLORS.primary} />
+                <Text style={styles.actionPillText} numberOfLines={1}>{service.provider_email}</Text>
+              </TouchableOpacity>
+            ) : null}
+            {service.map_url || service.location ? (
+              <TouchableOpacity
+                testID="service-directions-btn"
+                style={[styles.actionPill, { backgroundColor: COLORS.accent }]}
+                onPress={() => Linking.openURL(service.map_url || `https://maps.google.com/?q=${encodeURIComponent(service.location)}`)}
+              >
+                <Ionicons name="navigate-outline" size={14} color="#fff" />
+                <Text style={[styles.actionPillText, { color: '#fff' }]}>Directions</Text>
+              </TouchableOpacity>
+            ) : null}
+            <TouchableOpacity
+              testID="service-call-btn"
+              style={[styles.actionPill, { backgroundColor: COLORS.statusRunning }]}
+              onPress={() => service.provider_email ? Linking.openURL(`tel:${service.provider_email}`) : Alert.alert('No phone on file')}
+            >
+              <Ionicons name="call-outline" size={14} color="#fff" />
+              <Text style={[styles.actionPillText, { color: '#fff' }]}>Call now</Text>
+            </TouchableOpacity>
+          </View>
+
+          {service.gallery && service.gallery.length > 0 ? (
+            <>
+              <Text style={styles.sectionLabel}>GALLERY</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+                {service.gallery.map((g: string, idx: number) => (
+                  <Image key={idx} source={{ uri: g }} style={styles.galleryImg} />
+                ))}
+              </ScrollView>
+            </>
           ) : null}
 
           <Text style={styles.desc}>{service.description}</Text>
@@ -274,6 +332,18 @@ export default function ServiceDetail() {
           </TouchableOpacity>
         </View>
       </ScrollView>
+
+      <Modal visible={!!bookedSuccess} transparent animationType="fade">
+        <View style={styles.successBackdrop}>
+          <Animated.View style={[styles.successCard, { transform: [{ scale: successScale }] }]}>
+            <View style={styles.successIcon}>
+              <Ionicons name="checkmark" size={56} color="#fff" />
+            </View>
+            <Text style={styles.successTitle} testID="booking-success-text">Booked!</Text>
+            <Text style={styles.successSub}>{bookedSuccess}</Text>
+          </Animated.View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -357,4 +427,29 @@ const styles = StyleSheet.create({
   slotTime: { fontSize: 13, color: COLORS.textMain, fontWeight: '500' },
   slotBooked: { fontSize: 9, color: COLORS.textMuted, marginTop: 2 },
   slotEmpty: { color: COLORS.textMuted, fontSize: 13, marginTop: SPACING.md, textAlign: 'center' },
+  barcode: { width: '100%', height: 48, marginTop: 6, backgroundColor: '#fff', borderRadius: 4 },
+  actionRow: { flexDirection: 'row', gap: 8, marginTop: SPACING.sm, flexWrap: 'wrap' },
+  actionPill: {
+    flexDirection: 'row', alignItems: 'center', gap: 6,
+    paddingHorizontal: 12, paddingVertical: 8,
+    borderRadius: RADIUS.pill, borderWidth: 1, borderColor: COLORS.border,
+    backgroundColor: COLORS.surface, maxWidth: 220,
+  },
+  actionPillText: { fontSize: 12, fontWeight: '600', color: COLORS.primary },
+  sectionLabel: { fontSize: 11, letterSpacing: 1.5, color: COLORS.textMuted, fontWeight: '700', marginTop: SPACING.md },
+  galleryImg: { width: 160, height: 110, borderRadius: RADIUS.input, backgroundColor: COLORS.surfaceMuted },
+  successBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.5)', alignItems: 'center', justifyContent: 'center' },
+  successCard: {
+    backgroundColor: COLORS.surface, borderRadius: 28,
+    padding: SPACING.xl, alignItems: 'center',
+    maxWidth: 320, width: '80%',
+  },
+  successIcon: {
+    width: 96, height: 96, borderRadius: 48,
+    backgroundColor: COLORS.statusRunning,
+    alignItems: 'center', justifyContent: 'center',
+    marginBottom: SPACING.md,
+  },
+  successTitle: { fontSize: 22, fontWeight: '600', color: COLORS.primary, marginBottom: 4 },
+  successSub: { fontSize: 14, color: COLORS.textMuted, textAlign: 'center' },
 });

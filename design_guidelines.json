@@ -1,0 +1,97 @@
+{
+  "theme": "LIGHT",
+  "archetype": "1 (Organic & Earthy)",
+  "design_philosophy": "Trustworthy, modern, and calm. Designed to reduce the anxiety of waiting. Deep, muted tones convey authority, while soft base colors bring warmth. Avoids clinical sterility in favor of organic accessibility.",
+  "colors": {
+    "background": "#FAF9F6",
+    "surface": "#FFFFFF",
+    "surface_muted": "#F3F2EE",
+    "primary": "#203A43",
+    "primary_hover": "#172A30",
+    "accent": "#4A6D8C",
+    "text_main": "#1A1D1C",
+    "text_muted": "#6F7572",
+    "border": "#E8E6E1",
+    "status": {
+      "running": "#426B52",
+      "paused": "#D9834E",
+      "delayed": "#A64444"
+    }
+  },
+  "typography": {
+    "heading_font": "Outfit",
+    "body_font": "Work Sans",
+    "hierarchy": {
+      "h1": "text-4xl tracking-tight font-light text-primary sm:text-5xl",
+      "h2": "text-2xl tracking-tight font-medium text-text_main sm:text-3xl",
+      "h3": "text-xl font-medium text-text_main",
+      "queue_number": "text-[15vw] font-black tracking-tighter text-primary leading-none",
+      "body": "text-base text-text_main leading-relaxed",
+      "caption": "text-sm uppercase tracking-[0.15em] text-text_muted"
+    }
+  },
+  "spacing_and_layout": {
+    "global_padding": "p-6 sm:p-8",
+    "container_gap": "gap-6 sm:gap-8",
+    "card_radius": "rounded-3xl",
+    "button_radius": "rounded-full",
+    "grid_system": "flex flex-col gap-6 md:grid md:grid-cols-4 md:gap-8"
+  },
+  "components": {
+    "live_queue_hero": {
+      "style": "bg-surface rounded-3xl p-8 border border-border shadow-[0_8px_32px_rgba(0,0,0,0.04)] flex flex-col items-center justify-center relative overflow-hidden",
+      "instructions": "Use a subtle pulsing background behind the queue number. The number should be massive (queue_number typography). Include the 'Running' status pill at the top. Everything left-aligned except the main numerical metric."
+    },
+    "status_pill": {
+      "style": "inline-flex items-center gap-2 px-3 py-1 rounded-full text-sm font-medium border",
+      "variants": {
+        "running": "bg-[#F0F7F2] text-[#426B52] border-[#426B52]/20",
+        "paused": "bg-[#FFF4ED] text-[#D9834E] border-[#D9834E]/20",
+        "delayed": "bg-[#FFF0F0] text-[#A64444] border-[#A64444]/20"
+      }
+    },
+    "service_card": {
+      "style": "flex flex-col gap-4 p-6 bg-surface rounded-3xl border border-border shadow-[0_4px_16px_rgba(0,0,0,0.02)] active:scale-[0.98] transition-transform",
+      "instructions": "Flat layout. Image takes up upper half with max-h-[20vh] rounded-2xl. Title and estimated wait time below."
+    },
+    "bottom_navigation": {
+      "style": "flex justify-between items-center px-8 py-4 bg-surface border-t border-border shadow-[0_-4px_24px_rgba(0,0,0,0.02)] pb-safe",
+      "instructions": "Icons only or tiny text labels. Active state uses primary color. Inactive uses text_muted."
+    }
+  },
+  "visual_enhancers": {
+    "surfaces": "Solid Backgrounds ONLY. No glassmorphism. Medical/service apps need warm solid backgrounds with subtle borders to prevent visual refraction of data.",
+    "shadows": "Ambient diffuse shadows. Example: shadow-[0_8px_32px_rgba(0,0,0,0.04)]",
+    "borders": "1px solid border-border on all cards to ground them."
+  },
+  "screens": {
+    "Home": "Hero area with current queue status (if active). Below, 'Book New Appointment' categorized by Clinics, Salons, Generic. Clean list layout.",
+    "My_Queue": "Full focus on active queue. Massive number, animated pulse, ETA countdown, and action buttons (Delay my turn, Cancel).",
+    "Appointments": "Segmented control (Upcoming vs History). List of service cards with date/time and status.",
+    "Staff_Dashboard": "Control Room Grid. Dense but readable. Current serving patient/customer in center, upcoming queue list on right, controls (Next, Pause) prominently anchored at bottom."
+  },
+  "image_urls": {
+    "onboarding_background": {
+      "url": "https://images.pexels.com/photos/34688847/pexels-photo-34688847.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+      "description": "Warm-toned waiting area with wooden chairs, perfectly fitting the earthy trust vibe."
+    },
+    "category_clinic": {
+      "url": "https://images.pexels.com/photos/5619462/pexels-photo-5619462.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+      "description": "Professional clinic interior for healthcare service categories."
+    },
+    "category_salon": {
+      "url": "https://images.pexels.com/photos/7195799/pexels-photo-7195799.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+      "description": "Stylish, spacious salon interior for grooming/beauty categories."
+    }
+  },
+  "data_testid_conventions": {
+    "rules": "All interactive elements MUST include data-testid. Kebab-case, role-based.",
+    "examples": [
+      "queue-live-hero-status",
+      "service-category-clinic-card",
+      "bottom-nav-home-tab",
+      "staff-action-call-next-button"
+    ]
+  },
+  "instructions_to_main_agent": "Use .js files. Adapt Tailwind classes for React Native via NativeWind or similar logic. Use lucide-react-native for icons. Ensure real-time queue states dynamically swap colors between running, paused, and delayed. Apply Archetype 1 (Organic & Earthy) throughout. Never use generic blue/teal combinations. Follow the color guide tightly."
+}

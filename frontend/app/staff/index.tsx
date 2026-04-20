@@ -285,24 +285,40 @@ export default function StaffDashboard() {
         </View>
 
         {isAdmin && (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.svcRow}>
-            {services.map((s) => (
-              <TouchableOpacity
-                key={s.service_id}
-                onPress={() => setSelected(s.service_id)}
-                style={[styles.svcPill, selected === s.service_id && styles.svcPillActive]}
-                testID={`staff-svc-${s.service_id}`}
-              >
-                <Text style={[styles.svcPillText, selected === s.service_id && styles.svcPillTextActive]}>
-                  {s.name}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </ScrollView>
+          <>
+            <Text style={styles.switchLabel}>MANAGING SERVICE</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={styles.svcRow}>
+              {services.map((s) => (
+                <TouchableOpacity
+                  key={s.service_id}
+                  onPress={() => setSelected(s.service_id)}
+                  style={[styles.svcPill, selected === s.service_id && styles.svcPillActive]}
+                  testID={`staff-svc-${s.service_id}`}
+                >
+                  <Text style={[styles.svcPillText, selected === s.service_id && styles.svcPillTextActive]}>
+                    {s.name}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+          </>
         )}
 
         <Text style={styles.serviceName}>{service?.name}</Text>
         <Text style={styles.providerName}>{service?.provider_name}</Text>
+
+        {service?.category ? (
+          <TouchableOpacity
+            testID="staff-category-readonly"
+            style={styles.categoryChip}
+            onPress={() => router.push('/edit-profile')}
+            activeOpacity={0.7}
+          >
+            <Ionicons name="lock-closed" size={11} color={COLORS.textMuted} />
+            <Text style={styles.categoryChipText}>{service.category.toUpperCase()}</Text>
+            <Text style={styles.categoryChipHint}>Change in Edit profile</Text>
+          </TouchableOpacity>
+        ) : null}
 
         {service?.client_code ? (
           <TouchableOpacity
@@ -725,6 +741,18 @@ const styles = StyleSheet.create({
   svcPillTextActive: { color: '#fff' },
   serviceName: { fontSize: 26, fontWeight: '500', color: COLORS.primary, letterSpacing: -0.5 },
   providerName: { fontSize: 14, color: COLORS.textMuted, marginBottom: SPACING.sm },
+  switchLabel: { fontSize: 10, letterSpacing: 2, color: COLORS.textMuted, fontWeight: '700', marginTop: SPACING.sm },
+  categoryChip: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row', alignItems: 'center', gap: 6,
+    paddingHorizontal: 10, paddingVertical: 5,
+    borderRadius: RADIUS.pill,
+    backgroundColor: COLORS.surfaceMuted,
+    borderWidth: 1, borderColor: COLORS.border,
+    marginTop: 4, marginBottom: SPACING.sm,
+  },
+  categoryChipText: { fontSize: 11, fontWeight: '700', color: COLORS.primary, letterSpacing: 1.5 },
+  categoryChipHint: { fontSize: 10, color: COLORS.textMuted, fontStyle: 'italic', marginLeft: 4 },
   statusSwitcher: {
     flexDirection: 'row', gap: SPACING.sm,
     padding: 4, backgroundColor: COLORS.surfaceMuted,

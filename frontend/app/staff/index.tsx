@@ -31,6 +31,8 @@ export default function StaffDashboard() {
   const [walkInModal, setWalkInModal] = useState(false);
   const [walkInName, setWalkInName] = useState('');
   const [walkInPhone, setWalkInPhone] = useState('');
+  const [walkInDate, setWalkInDate] = useState('');
+  const [walkInTime, setWalkInTime] = useState('');
   const [bookingsDate, setBookingsDate] = useState<string>(new Date().toISOString().slice(0, 10));
   const [bookings, setBookings] = useState<any[]>([]);
   const [selectedAppt, setSelectedAppt] = useState<any | null>(null);
@@ -124,13 +126,18 @@ export default function StaffDashboard() {
   const addWalkIn = async () => {
     if (!selected || !walkInName.trim()) return;
     try {
+      const body: any = { name: walkInName.trim(), phone: walkInPhone.trim() };
+      if (walkInDate && walkInTime) {
+        body.scheduled_date = walkInDate;
+        body.scheduled_time = walkInTime;
+      }
       await apiRequest(`/services/${selected}/walk-in`, {
         method: 'POST',
-        body: JSON.stringify({ name: walkInName.trim(), phone: walkInPhone.trim() }),
+        body: JSON.stringify(body),
       }, token);
-      setWalkInName('');
-      setWalkInPhone('');
+      setWalkInName(''); setWalkInPhone(''); setWalkInDate(''); setWalkInTime('');
       setWalkInModal(false);
+      loadBookings();
     } catch (e: any) {
       Alert.alert('Error', e.message);
     }
@@ -600,8 +607,27 @@ export default function StaffDashboard() {
               placeholderTextColor={COLORS.textMuted}
               style={styles.modalInput}
               keyboardType="phone-pad"
-              onSubmitEditing={addWalkIn}
             />
+            <Text style={styles.modalSub}>Schedule for later (leave blank to add to live queue now)</Text>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <TextInput
+                testID="staff-walkin-date-input"
+                value={walkInDate}
+                onChangeText={setWalkInDate}
+                placeholder="YYYY-MM-DD"
+                placeholderTextColor={COLORS.textMuted}
+                style={[styles.modalInput, { flex: 2 }]}
+              />
+              <TextInput
+                testID="staff-walkin-time-input"
+                value={walkInTime}
+                onChangeText={setWalkInTime}
+                placeholder="HH:MM"
+                placeholderTextColor={COLORS.textMuted}
+                style={[styles.modalInput, { flex: 1 }]}
+                onSubmitEditing={addWalkIn}
+              />
+            </View>
             <View style={styles.modalActions}>
               <TouchableOpacity
                 style={styles.modalCancel}

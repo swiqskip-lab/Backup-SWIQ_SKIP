@@ -145,6 +145,8 @@ class BookIn(BaseModel):
 class WalkInIn(BaseModel):
     name: str
     phone: str = ""
+    scheduled_date: Optional[str] = None  # "YYYY-MM-DD"
+    scheduled_time: Optional[str] = None  # "HH:MM"
 
 class CancelIn(BaseModel):
     reason: str = ""
@@ -677,17 +679,18 @@ async def add_walkin(service_id: str, body: WalkInIn, user: User = Depends(requi
     })
     appt_id = f"appt_{uuid.uuid4().hex[:10]}"
     walkin_user_id = f"walkin_{uuid.uuid4().hex[:8]}"
+    is_scheduled = bool(body.scheduled_date and body.scheduled_time)
     doc = {
         "appointment_id": appt_id,
         "service_id": service_id,
         "user_id": walkin_user_id,
         "user_name": body.name + " (walk-in)",
         "user_phone": body.phone or "",
-        "status": "waiting",
+        "status": "scheduled" if is_scheduled else "waiting",
         "position": 0,
         "queue_number": token_count + 1,
-        "scheduled_date": None,
-        "scheduled_time": None,
+        "scheduled_date": body.scheduled_date,
+        "scheduled_time": body.scheduled_time,
         "booked_at": datetime.now(timezone.utc),
         "started_at": None,
         "finished_at": None,

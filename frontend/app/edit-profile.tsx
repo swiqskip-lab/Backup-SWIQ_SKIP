@@ -131,6 +131,9 @@ export default function EditProfile() {
             name: svc.name,
             provider_name: svc.provider_name,
             location: svc.location || '',
+            working_hours_start: svc.working_hours_start || '09:00',
+            working_hours_end: svc.working_hours_end || '18:00',
+            slot_minutes: svc.slot_minutes || 15,
           }),
         }, token);
       }
@@ -273,6 +276,45 @@ export default function EditProfile() {
                 <Text style={styles.label}>GOOGLE MAPS URL</Text>
                 <TextInput testID="edit-profile-map" value={svc.map_url || ''} onChangeText={(t) => updateSvc({ map_url: t })} style={styles.input} placeholder="https://maps.google.com/?q=Your+Address" placeholderTextColor={COLORS.textMuted} autoCapitalize="none" />
 
+                <Text style={styles.label}>WORKING HOURS (DAILY ROUTINE)</Text>
+                <Text style={styles.hint}>Customers will only see slots between these times. Update "Unavailable dates" on the Staff Dashboard for one-off days off.</Text>
+                <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.miniLabel}>START</Text>
+                    <TextInput
+                      testID="edit-profile-hours-start"
+                      value={svc.working_hours_start || '09:00'}
+                      onChangeText={(t) => updateSvc({ working_hours_start: t })}
+                      style={styles.input}
+                      placeholder="09:00"
+                      placeholderTextColor={COLORS.textMuted}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.miniLabel}>END</Text>
+                    <TextInput
+                      testID="edit-profile-hours-end"
+                      value={svc.working_hours_end || '18:00'}
+                      onChangeText={(t) => updateSvc({ working_hours_end: t })}
+                      style={styles.input}
+                      placeholder="18:00"
+                      placeholderTextColor={COLORS.textMuted}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.miniLabel}>SLOT MIN</Text>
+                    <TextInput
+                      testID="edit-profile-slot-min"
+                      value={String(svc.slot_minutes || 15)}
+                      onChangeText={(t) => updateSvc({ slot_minutes: parseInt(t) || 15 })}
+                      style={styles.input}
+                      placeholder="15"
+                      keyboardType="numeric"
+                      placeholderTextColor={COLORS.textMuted}
+                    />
+                  </View>
+                </View>
+
                 <Text style={styles.label}>GALLERY PHOTOS</Text>
                 <View style={styles.galleryWrap}>
                   {(svc.gallery || []).map((g: string, i: number) => (
@@ -324,6 +366,7 @@ const styles = StyleSheet.create({
   title: { fontSize: 18, fontWeight: '600', color: COLORS.primary },
   section: { fontSize: 11, letterSpacing: 2, color: COLORS.textMuted, fontWeight: '800', marginTop: SPACING.lg, marginBottom: SPACING.sm },
   hint: { fontSize: 11, color: COLORS.textMuted, fontStyle: 'italic' },
+  miniLabel: { fontSize: 9, letterSpacing: 1, color: COLORS.textMuted, fontWeight: '700', marginTop: 4 },
   avatarWrap: { alignSelf: 'center', marginVertical: SPACING.md, position: 'relative' },
   avatar: { width: 110, height: 110, borderRadius: 55 },
   avatarPlaceholder: { width: 110, height: 110, borderRadius: 55, backgroundColor: COLORS.surfaceMuted, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: COLORS.border, borderStyle: 'dashed' },

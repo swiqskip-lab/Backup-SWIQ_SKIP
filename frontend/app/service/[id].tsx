@@ -194,8 +194,6 @@ export default function ServiceDetail() {
             </View>
           ) : null}
 
-          <Text style={styles.desc}>{service.description}</Text>
-
           <View style={styles.calendarBox}>
             <View style={styles.calendarHeader}>
               <Text style={styles.calTitle}>BOOK AHEAD · NEXT 30 DAYS</Text>

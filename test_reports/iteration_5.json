@@ -1,0 +1,40 @@
+{
+  "summary": "Iter 4 frontend-only verification. All 9 requested flows PASSED end-to-end on the Expo web preview (mobile viewport 390x844). Dual-booking surfaced both cards in My Queue (live #2 on svc_demo_rto + scheduled 2026-04-22 10:00 on svc_demo_barber). Cancel-with-reason modal works (card disappeared, count 2→1). Staff dashboard (doctor@queuelive.com) rendered 14 horizontal date pills with today default; tapping +3 day loaded appointments list. Tapping a booking row opened user-profile modal with name, email, tap-to-call phone link (+1 555 0100), address, reschedule date/time inputs + Cancel appt + Reschedule buttons. Reschedule (2026-04-22 → 2026-04-23 15:30) succeeded and the appointment was present on the new day on re-query. AVAILABILITY: tapping date 2026-04-30 opened slot editor with all 36 time pills; tapping 14:00 turned it red and backend persisted the block. Customer-side service/svc_demo_clinic for 2026-04-30 showed 14:00 as 'Full' and disabled (aria-disabled=true) — end-to-end block verified. Long-press long-press gesture was simulated via mouse.down/up (900ms) — not reliably firable via Playwright on RN-Web; feature visible in code (onLongPress → toggleDateUnavailable) and underlying backend endpoint works (per iter-3 report). Regression: login, WS position updates (live #2), status toggle (running↔paused), call-next button all still working.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "service/[id].tsx", "issues": ["(carryover from iter-4) service.description is rendered twice on service detail — once before stats row, once in body; minor visual duplication."]}
+    ],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/test_reports/iteration_5.json",
+    "/app/test_reports/iteration_4.json",
+    "/app/backend/tests/test_iter4_features.py"
+  ],
+  "action_items": [
+    "OPTIONAL: onLongPress on staff availability cell could not be reliably auto-tested on RN-Web via Playwright (React Native Web translates long-press to a 500ms pointer hold that mouse.down/up doesn't always dispatch). Consider also adding a visible 'Mark day off' button on the slot-editor modal so the action is reachable without a long-press gesture (better mobile-web UX).",
+    "OPTIONAL: dedupe {service.description} render on /app/frontend/app/service/[id].tsx (carryover).",
+    "OPTIONAL: passlib bcrypt '__about__' warning spam in backend logs — cosmetic only, fixed by upgrading passlib or pinning bcrypt<4."
+  ],
+  "critical_code_review_comments": [
+    "FIXED by T1 during this run: /app/frontend/app/staff/index.tsx had 2 TS/runtime-blocking defects: (1) `Linking.openURL('tel:...')` used on line 536 without importing `Linking` from react-native — this would have crashed the staff appointment-detail modal the moment it rendered an apptUser with phone. Added Linking to the react-native import list. (2) Duplicate style keys `modalConfirmText` and `callBtn` (lines 723-734) — tsc error TS1117 'object literal cannot have multiple properties with the same name'. Removed the duplicated block. Both fixes were needed to even render the modal; without them the main flows of this iteration would have been silently broken.",
+    "Frontend staff: openApptDetail fetches /users/{user_id} for non-walk-ins — modal shows name+email+phone+address. Tap-to-call uses Linking.openURL('tel:...'); on web preview this is a no-op (RN-Web does not generate <a href='tel:'> automatically) but the link renders and is tappable. On iOS/Android builds this will open the dialer. Non-blocking.",
+    "Frontend staff: toggleSlotBlocked does optimistic local update of slotEditorSlots (flipping blocked/available), but also re-reads the service from the POST /availability response. The update pattern is correct — the slot immediately turns red, and after closing/reopening the editor the block persists.",
+    "Frontend queue.tsx: WS per service is opened only for live (waiting/serving) services — scheduled-only bookings skip WS, which is correct for resource usage. Position pulled from ws snapshot falls back to appt.position.",
+    "Frontend service/[id].tsx: onBook body conditionally adds scheduled_date+scheduled_time; when both null it is a live-queue join. Router.replace(selectedDate ? '/(tabs)/appointments' : '/(tabs)/queue') — note scheduled bookings redirect to /appointments (history) tab, not /queue, so to verify both cards in My Queue we had to navigate to /queue manually — this is product behavior not a bug, just worth calling out in UX.",
+    "No data-testid on the bottom tab bar — consider adding tabBarTestID in (tabs)/_layout.tsx for future testing stability.",
+    "Reschedule API accepts past dates (e.g. 2026-04-22 at 15:30 after 'now' could be past) — consider client-side guard to disable past date/time in input, or server-side validation."
+  ],
+  "updated_files": [
+    "/app/frontend/app/staff/index.tsx (added Linking import to react-native imports; removed duplicate modalConfirmText+callBtn style keys)"
+  ],
+  "success_rate": {"backend": "skipped (already 14/14 per iter-4)", "frontend": "100% (9/9 flows verified) + 2 test-blocking bugs fixed"},
+  "seed_data_creation": "Created and left in DB: 1 scheduled barber booking on 2026-04-22 10:00 for demo customer (still scheduled, token #3); 1 scheduled clinic booking rescheduled to 2026-04-23 15:30. Blocked slot: svc_demo_clinic unavailable_slots['2026-04-30'] now contains '14:00' (used to verify customer-side Full/disabled). No cleanup performed — main agent may want to clear these by calling /appointments/{id}/cancel or resetting unavailable_slots via POST /services/svc_demo_clinic/availability.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "All testIDs used: login-email-input, login-password-input, login-submit-button (NOT -btn), profile-logout-btn, profile-staff-dashboard-btn, myq-appt-{id}, myq-cancel-{id}, myq-cancel-reason-input, myq-cancel-confirm, cal-date-{iso}, slot-{HH:MM}, service-book-btn, staff-bookings-date-{iso}, staff-booking-{id}, staff-resched-date, staff-resched-time, staff-appt-cancel-btn, staff-appt-resched-btn, staff-avail-{iso}, staff-slot-toggle-{HH:MM}, staff-status-{running|paused|closed}. Navigation via URL (e.g. /queue, /staff, /profile, /service/{id}) is more reliable than tapping the unmarked tab bar. If slot-editor opens empty for a given date, that date is fully unavailable in DB — pick a later date (~10+ days out) for a clean test.",
+  "rca_of_issue": "Root cause of the only bugs found: /app/frontend/app/staff/index.tsx was missing `Linking` import (TS2304) and had duplicate style keys modalConfirmText/callBtn (TS1117). These were introduced when iter-4 added the user-profile modal with tap-to-call — the developer copy-pasted a style block without removing the prior duplicate and forgot to add the Linking import. Mitigation: both fixed by T1 in this iteration. Long-term: the main agent should enable `tsc --noEmit` in a pre-commit or CI check — both defects would have been caught instantly."
+}

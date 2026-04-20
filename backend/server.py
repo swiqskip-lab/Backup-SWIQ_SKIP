@@ -83,6 +83,7 @@ class Service(BaseModel):
     slot_minutes: int = 15
     slot_capacity: int = 1
     unavailable_dates: List[str] = Field(default_factory=list)  # ["2026-05-10", ...]
+    unavailable_slots: Dict[str, List[str]] = Field(default_factory=dict)  # {"2026-05-10": ["10:00", "10:15"]}
     created_at: datetime
 
 class AvailabilityUpdateIn(BaseModel):
@@ -91,6 +92,7 @@ class AvailabilityUpdateIn(BaseModel):
     slot_minutes: Optional[int] = None
     slot_capacity: Optional[int] = None
     unavailable_dates: Optional[List[str]] = None
+    unavailable_slots: Optional[Dict[str, List[str]]] = None
 
 class ServiceCreate(BaseModel):
     name: str
@@ -107,11 +109,14 @@ class Appointment(BaseModel):
     user_id: str
     user_name: str
     user_phone: str = ""
-    status: str  # waiting | serving | done | cancelled | skipped | scheduled
+    status: str  # waiting | serving | done | cancelled | skipped | scheduled | rescheduled
     position: int  # queue position (1-based, 0 if done/cancel)
     queue_number: int  # token number (sequential overall)
     scheduled_date: Optional[str] = None  # "2026-05-10"
     scheduled_time: Optional[str] = None  # "10:30"
+    cancellation_reason: str = ""
+    cancelled_by: str = ""  # "customer" | "staff"
+    rescheduled_from: Optional[str] = None  # "2026-05-10 10:30"
     booked_at: datetime
     started_at: Optional[datetime] = None
     finished_at: Optional[datetime] = None
@@ -125,6 +130,13 @@ class BookIn(BaseModel):
 class WalkInIn(BaseModel):
     name: str
     phone: str = ""
+
+class CancelIn(BaseModel):
+    reason: str = ""
+
+class RescheduleIn(BaseModel):
+    scheduled_date: str
+    scheduled_time: str
 
 def gen_client_code(category: str) -> str:
     prefix = {"clinic": "CLN", "salon": "SLN", "generic": "SRV"}.get(category, "SRV")
@@ -367,6 +379,7 @@ async def get_slots(service_id: str, date: str):
     end = service.get("working_hours_end", "18:00")
     step = service.get("slot_minutes", 15)
     capacity = service.get("slot_capacity", 1)
+    blocked = set((service.get("unavailable_slots", {}) or {}).get(date, []))
     sh, sm = map(int, start.split(":"))
     eh, em = map(int, end.split(":"))
     start_min = sh * 60 + sm
@@ -388,7 +401,13 @@ async def get_slots(service_id: str, date: str):
         if t:
             counts[t] = counts.get(t, 0) + 1
     slots = [
-        {"time": t, "booked": counts.get(t, 0), "capacity": capacity, "available": counts.get(t, 0) < capacity}
+        {
+            "time": t,
+            "booked": counts.get(t, 0),
+            "capacity": capacity,
+            "blocked": t in blocked,
+            "available": (t not in blocked) and (counts.get(t, 0) < capacity),
+        }
         for t in slot_times
     ]
     return {"date": date, "available": True, "slots": slots, "capacity": capacity}
@@ -482,18 +501,77 @@ async def my_active(user: User = Depends(get_current_user)):
     }
 
 @api_router.delete("/appointments/{appointment_id}")
-async def cancel(appointment_id: str, user: User = Depends(get_current_user)):
+async def cancel(appointment_id: str, body: Optional[CancelIn] = None, user: User = Depends(get_current_user)):
     appt = await db.appointments.find_one({"appointment_id": appointment_id}, {"_id": 0})
     if not appt:
         raise HTTPException(404, "Not found")
     if appt["user_id"] != user.user_id and user.role not in ("staff", "admin"):
         raise HTTPException(403, "Forbidden")
+    reason = (body.reason if body else "") or ""
+    cancelled_by = "customer" if appt["user_id"] == user.user_id else "staff"
     await db.appointments.update_one(
         {"appointment_id": appointment_id},
-        {"$set": {"status": "cancelled", "finished_at": datetime.now(timezone.utc)}},
+        {"$set": {
+            "status": "cancelled",
+            "cancellation_reason": reason,
+            "cancelled_by": cancelled_by,
+            "finished_at": datetime.now(timezone.utc),
+        }},
     )
     await broadcast_queue(appt["service_id"])
     return {"ok": True}
+
+@api_router.post("/appointments/{appointment_id}/cancel")
+async def cancel_with_reason(appointment_id: str, body: CancelIn, user: User = Depends(get_current_user)):
+    """Explicit cancel with reason (alternative to DELETE for POST-only clients)."""
+    return await cancel(appointment_id, body, user)
+
+@api_router.post("/appointments/{appointment_id}/reschedule", response_model=Appointment)
+async def reschedule_appointment(appointment_id: str, body: RescheduleIn, user: User = Depends(get_current_user)):
+    appt = await db.appointments.find_one({"appointment_id": appointment_id}, {"_id": 0})
+    if not appt:
+        raise HTTPException(404, "Not found")
+    if appt["user_id"] != user.user_id and user.role not in ("staff", "admin"):
+        raise HTTPException(403, "Forbidden")
+    prev = f"{appt.get('scheduled_date') or '-'} {appt.get('scheduled_time') or '-'}"
+    updated = await db.appointments.find_one_and_update(
+        {"appointment_id": appointment_id},
+        {"$set": {
+            "scheduled_date": body.scheduled_date,
+            "scheduled_time": body.scheduled_time,
+            "status": "scheduled",
+            "rescheduled_from": prev,
+        }},
+        projection={"_id": 0},
+        return_document=True,
+    )
+    await broadcast_queue(appt["service_id"])
+    return Appointment(**updated)
+
+@api_router.get("/appointments/by-date")
+async def appointments_by_date(service_id: str, date: str, user: User = Depends(require_staff)):
+    """Staff view: list all appointments for a service on a specific date."""
+    docs = await db.appointments.find({
+        "service_id": service_id,
+        "$or": [
+            {"scheduled_date": date},
+            {"booked_at": {"$gte": datetime.fromisoformat(date).replace(tzinfo=timezone.utc),
+                           "$lt": datetime.fromisoformat(date).replace(tzinfo=timezone.utc) + timedelta(days=1)},
+             "scheduled_date": None},
+        ],
+    }, {"_id": 0}).sort("scheduled_time", 1).to_list(500)
+    return {"date": date, "appointments": docs}
+
+@api_router.get("/users/{user_id}", response_model=User)
+async def get_user(user_id: str, req_user: User = Depends(require_staff)):
+    """Staff: view another user's profile."""
+    if user_id.startswith("walkin_"):
+        # Walk-ins aren't real users; return minimal info
+        return User(user_id=user_id, email="", name="Walk-in", role="customer", phone="", address="", photo="", created_at=datetime.now(timezone.utc))
+    doc = await db.users.find_one({"user_id": user_id}, {"_id": 0, "password": 0})
+    if not doc:
+        raise HTTPException(404, "User not found")
+    return User(**doc)
 
 # ============ STAFF CONTROL ============
 @api_router.post("/services/{service_id}/call-next")

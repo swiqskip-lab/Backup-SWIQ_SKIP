@@ -9,6 +9,10 @@ import {
   Animated,
   Easing,
   Alert,
+  Modal,
+  TextInput,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useFocusEffect } from 'expo-router';
@@ -16,80 +20,96 @@ import { useAuth, apiRequest, BACKEND } from '../../auth';
 import { COLORS, SPACING, RADIUS } from '../../theme';
 import { Ionicons } from '@expo/vector-icons';
 
+interface Appt {
+  appointment_id: string;
+  service_id: string;
+  user_id: string;
+  status: string;
+  position: number;
+  queue_number: number;
+  scheduled_date?: string | null;
+  scheduled_time?: string | null;
+  cancellation_reason?: string;
+  rescheduled_from?: string | null;
+  booked_at: string;
+}
+
+interface LiveState {
+  [service_id: string]: any; // snapshot per service
+}
+
 export default function MyQueue() {
   const { user, token } = useAuth();
   const router = useRouter();
-  const [active, setActive] = useState<any>(null);
+  const [appts, setAppts] = useState<Appt[]>([]);
+  const [services, setServices] = useState<Record<string, any>>({});
+  const [live, setLive] = useState<LiveState>({});
   const [loading, setLoading] = useState(true);
-  const wsRef = useRef<WebSocket | null>(null);
   const pulse = useRef(new Animated.Value(1)).current;
+  const wsRefs = useRef<Record<string, WebSocket>>({});
+  const [cancelFor, setCancelFor] = useState<Appt | null>(null);
+  const [cancelReason, setCancelReason] = useState('');
 
-  const loadActive = useCallback(async () => {
+  const load = useCallback(async () => {
     try {
-      const res = await apiRequest('/appointments/active', { method: 'GET' }, token);
-      setActive(res.active);
-    } catch (e) {
+      const [mine, all] = await Promise.all([
+        apiRequest('/appointments/mine', { method: 'GET' }, token),
+        apiRequest('/services', { method: 'GET' }, token),
+      ]);
+      // Active = waiting / serving / scheduled
+      const active = mine.filter((a: Appt) => ['waiting', 'serving', 'scheduled'].includes(a.status));
+      setAppts(active);
+      const svcMap: Record<string, any> = {};
+      for (const s of all) svcMap[s.service_id] = s;
+      setServices(svcMap);
+    } catch {
       // ignore
     } finally {
       setLoading(false);
     }
   }, [token]);
 
-  useFocusEffect(
-    useCallback(() => {
-      loadActive();
-    }, [loadActive]),
-  );
+  useFocusEffect(useCallback(() => { load(); }, [load]));
 
-  // WebSocket subscribe to active service
+  // Open one WS per unique live service (not scheduled-only)
   useEffect(() => {
-    if (!active?.service_id) {
-      if (wsRef.current) {
-        wsRef.current.close();
-        wsRef.current = null;
+    const liveSvcIds = Array.from(new Set(
+      appts.filter((a) => a.status === 'waiting' || a.status === 'serving').map((a) => a.service_id),
+    ));
+    // Close stale
+    Object.keys(wsRefs.current).forEach((sid) => {
+      if (!liveSvcIds.includes(sid)) {
+        wsRefs.current[sid]?.close();
+        delete wsRefs.current[sid];
       }
-      return;
-    }
-    const wsUrl = BACKEND.replace(/^http/, 'ws') + `/api/ws/queue/${active.service_id}`;
-    const ws = new WebSocket(wsUrl);
-    wsRef.current = ws;
-    ws.onmessage = (ev) => {
-      try {
-        const msg = JSON.parse(ev.data);
-        if (msg.type === 'queue_update') {
-          const snap = msg.data;
-          // find my position
-          const me = snap.queue.find((a: any) => a.user_id === user?.user_id);
-          setActive((prev: any) => {
-            if (!prev) return prev;
-            if (!me) {
-              // I'm no longer in queue - reload to get true state
-              loadActive();
-              return prev;
-            }
-            return {
-              ...prev,
-              position: me.position,
-              status: me.status,
-              eta_minutes: me.position * snap.avg_minutes_per_person,
-              service_status: snap.status,
-              now_serving: snap.now_serving,
-            };
-          });
-        }
-      } catch {}
-    };
-    ws.onerror = () => {};
-    return () => {
-      ws.close();
-    };
-  }, [active?.service_id, user?.user_id, loadActive]);
+    });
+    liveSvcIds.forEach((sid) => {
+      if (wsRefs.current[sid]) return;
+      const ws = new WebSocket(BACKEND.replace(/^http/, 'ws') + `/api/ws/queue/${sid}`);
+      wsRefs.current[sid] = ws;
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === 'queue_update') {
+            setLive((prev) => ({ ...prev, [sid]: msg.data }));
+          }
+        } catch {}
+      };
+    });
+    return () => { /* cleanup on unmount */ };
+  }, [appts]);
 
-  // pulsing hero
+  useEffect(() => {
+    return () => {
+      Object.values(wsRefs.current).forEach((ws) => ws.close());
+      wsRefs.current = {};
+    };
+  }, []);
+
   useEffect(() => {
     const anim = Animated.loop(
       Animated.sequence([
-        Animated.timing(pulse, { toValue: 1.06, duration: 1400, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
+        Animated.timing(pulse, { toValue: 1.05, duration: 1400, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
         Animated.timing(pulse, { toValue: 1, duration: 1400, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
       ]),
     );
@@ -97,23 +117,19 @@ export default function MyQueue() {
     return () => anim.stop();
   }, [pulse]);
 
-  const onCancel = async () => {
-    if (!active) return;
-    Alert.alert('Leave queue?', 'You will lose your current position.', [
-      { text: 'Stay', style: 'cancel' },
-      {
-        text: 'Leave',
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            await apiRequest(`/appointments/${active.appointment_id}`, { method: 'DELETE' }, token);
-            setActive(null);
-          } catch (e: any) {
-            Alert.alert('Error', e.message);
-          }
-        },
-      },
-    ]);
+  const doCancel = async () => {
+    if (!cancelFor) return;
+    try {
+      await apiRequest(`/appointments/${cancelFor.appointment_id}/cancel`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: cancelReason.trim() || 'No reason' }),
+      }, token);
+      setCancelFor(null);
+      setCancelReason('');
+      load();
+    } catch (e: any) {
+      Alert.alert('Error', e.message);
+    }
   };
 
   if (loading) {
@@ -124,20 +140,14 @@ export default function MyQueue() {
     );
   }
 
-  if (!active) {
+  if (appts.length === 0) {
     return (
       <SafeAreaView style={styles.safe}>
         <View style={styles.empty}>
-          <View style={styles.emptyIconBox}>
-            <Ionicons name="pulse-outline" size={56} color={COLORS.accent} />
-          </View>
-          <Text style={styles.emptyTitle}>No active queue</Text>
-          <Text style={styles.emptySub}>Book an appointment to see your live position here.</Text>
-          <TouchableOpacity
-            testID="queue-goto-discover"
-            style={styles.primaryBtn}
-            onPress={() => router.push('/(tabs)')}
-          >
+          <View style={styles.emptyIconBox}><Ionicons name="pulse-outline" size={56} color={COLORS.accent} /></View>
+          <Text style={styles.emptyTitle}>No active appointments</Text>
+          <Text style={styles.emptySub}>Book a service to track your position here.</Text>
+          <TouchableOpacity testID="queue-goto-discover" style={styles.primaryBtn} onPress={() => router.push('/(tabs)')}>
             <Text style={styles.primaryBtnText}>Browse services</Text>
           </TouchableOpacity>
         </View>
@@ -145,73 +155,125 @@ export default function MyQueue() {
     );
   }
 
-  const serviceStatus = active.service_status || 'running';
   const statusMap: any = {
-    running: { bg: COLORS.statusRunningBg, fg: COLORS.statusRunning, label: 'Running' },
-    paused: { bg: COLORS.statusPausedBg, fg: COLORS.statusPaused, label: 'Paused' },
-    closed: { bg: COLORS.statusDelayedBg, fg: COLORS.statusDelayed, label: 'Closed' },
+    waiting: { bg: COLORS.statusRunningBg, fg: COLORS.statusRunning, label: 'Live queue' },
+    serving: { bg: COLORS.statusRunningBg, fg: COLORS.statusRunning, label: 'Being served' },
+    scheduled: { bg: COLORS.statusPausedBg, fg: COLORS.statusPaused, label: 'Scheduled' },
   };
-  const sb = statusMap[serviceStatus] || statusMap.running;
-
-  const isNow = active.position === 0;
 
   return (
     <SafeAreaView style={styles.safe}>
       <ScrollView contentContainerStyle={styles.container}>
-        <Text style={styles.topLabel}>LIVE QUEUE</Text>
-        <Text style={styles.serviceName} testID="queue-service-name">{active.service_name}</Text>
-        <Text style={styles.providerName}>with {active.provider_name}</Text>
+        <Text style={styles.topLabel}>MY APPOINTMENTS</Text>
+        <Text style={styles.heroTitle}>{appts.length} active</Text>
 
-        <View style={[styles.statusPill, { backgroundColor: sb.bg, borderColor: sb.fg + '33' }]}>
-          <View style={[styles.statusDot, { backgroundColor: sb.fg }]} />
-          <Text style={[styles.statusText, { color: sb.fg }]} testID="queue-service-status">{sb.label}</Text>
-        </View>
+        {appts.map((a) => {
+          const svc = services[a.service_id] || {};
+          const snap = live[a.service_id];
+          const isLive = a.status === 'waiting' || a.status === 'serving';
+          // Derive live position from WS snapshot if available
+          let pos = a.position;
+          let eta = 0;
+          if (snap) {
+            const me = snap.queue.find((q: any) => q.appointment_id === a.appointment_id);
+            if (me) {
+              pos = me.position;
+              eta = pos * (snap.avg_minutes_per_person || svc.avg_minutes_per_person || 15);
+            }
+          }
+          const st = statusMap[a.status] || statusMap.waiting;
+          const isNow = isLive && pos === 0;
 
-        <Animated.View style={[styles.hero, { transform: [{ scale: pulse }] }]}>
-          {isNow ? (
-            <>
-              <Text style={styles.youArePrefix}>IT'S YOUR TURN</Text>
-              <Text style={styles.nowText} testID="queue-now-serving">NOW</Text>
-              <Text style={styles.nowSub}>Please head to the counter</Text>
-            </>
-          ) : (
-            <>
-              <Text style={styles.youArePrefix}>YOU ARE</Text>
-              <Text style={styles.positionText} testID="queue-position-number">#{active.position}</Text>
-              <Text style={styles.positionSub}>in line</Text>
-            </>
-          )}
-        </Animated.View>
+          return (
+            <View key={a.appointment_id} style={styles.apptCard} testID={`myq-appt-${a.appointment_id}`}>
+              <View style={styles.apptHeader}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.svcName}>{svc.name || 'Service'}</Text>
+                  <Text style={styles.svcProvider}>{svc.provider_name || ''}</Text>
+                </View>
+                <View style={[styles.statusPill, { backgroundColor: st.bg, borderColor: st.fg + '33' }]}>
+                  <View style={[styles.statusDot, { backgroundColor: st.fg }]} />
+                  <Text style={[styles.statusText, { color: st.fg }]}>{st.label}</Text>
+                </View>
+              </View>
 
-        <View style={styles.statRow}>
-          <View style={styles.statCard} testID="queue-eta-card">
-            <Text style={styles.statLabel}>EST. WAIT</Text>
-            <Text style={styles.statValue}>
-              {isNow ? 'Now' : active.eta_minutes === 0 ? '< 1 min' : `${active.eta_minutes} min`}
-            </Text>
-          </View>
-          <View style={styles.statCard}>
-            <Text style={styles.statLabel}>TOKEN #</Text>
-            <Text style={styles.statValue}>{active.queue_number}</Text>
-          </View>
-        </View>
+              {isLive ? (
+                <Animated.View style={[styles.hero, { transform: [{ scale: pulse }] }]}>
+                  {isNow ? (
+                    <>
+                      <Text style={styles.youArePrefix}>IT&apos;S YOUR TURN</Text>
+                      <Text style={styles.nowText}>NOW</Text>
+                    </>
+                  ) : (
+                    <>
+                      <Text style={styles.youArePrefix}>YOU ARE</Text>
+                      <Text style={styles.positionText}>#{pos}</Text>
+                      <Text style={styles.positionSub}>~{eta} min wait</Text>
+                    </>
+                  )}
+                </Animated.View>
+              ) : (
+                <View style={styles.scheduledBox}>
+                  <Ionicons name="calendar-outline" size={24} color={COLORS.primary} />
+                  <View style={{ flex: 1, marginLeft: SPACING.sm }}>
+                    <Text style={styles.schedDate}>{a.scheduled_date}</Text>
+                    <Text style={styles.schedTime}>{a.scheduled_time}</Text>
+                  </View>
+                  <Text style={styles.tokenText}>#{a.queue_number}</Text>
+                </View>
+              )}
 
-        {active.now_serving && !isNow ? (
-          <View style={styles.nowServingCard}>
-            <Text style={styles.nsLabel}>NOW SERVING</Text>
-            <Text style={styles.nsValue}>Token #{active.now_serving.queue_number}</Text>
-          </View>
-        ) : null}
+              {a.rescheduled_from ? (
+                <Text style={styles.rescheduledNote}>
+                  Rescheduled from {a.rescheduled_from}
+                </Text>
+              ) : null}
 
-        <TouchableOpacity
-          testID="queue-cancel-btn"
-          style={styles.cancelBtn}
-          onPress={onCancel}
-        >
-          <Ionicons name="exit-outline" size={18} color={COLORS.statusDelayed} />
-          <Text style={styles.cancelText}>Leave queue</Text>
-        </TouchableOpacity>
+              <TouchableOpacity
+                testID={`myq-cancel-${a.appointment_id}`}
+                style={styles.cancelRow}
+                onPress={() => { setCancelFor(a); setCancelReason(''); }}
+              >
+                <Ionicons name="exit-outline" size={16} color={COLORS.statusDelayed} />
+                <Text style={styles.cancelText}>Cancel appointment</Text>
+              </TouchableOpacity>
+            </View>
+          );
+        })}
       </ScrollView>
+
+      <Modal visible={!!cancelFor} animationType="slide" transparent onRequestClose={() => setCancelFor(null)}>
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.modalRoot}>
+          <TouchableOpacity style={styles.modalBackdrop} activeOpacity={1} onPress={() => setCancelFor(null)} />
+          <View style={styles.modalCard}>
+            <View style={styles.modalHandle} />
+            <Text style={styles.modalTitle}>Cancel appointment?</Text>
+            <Text style={styles.modalSub}>Please tell the provider why you&apos;re cancelling.</Text>
+            <TextInput
+              testID="myq-cancel-reason-input"
+              autoFocus
+              value={cancelReason}
+              onChangeText={setCancelReason}
+              placeholder="e.g. I&apos;m no longer able to make it"
+              placeholderTextColor={COLORS.textMuted}
+              style={[styles.modalInput, { minHeight: 80 }]}
+              multiline
+            />
+            <View style={styles.modalActions}>
+              <TouchableOpacity style={styles.modalCancel} onPress={() => setCancelFor(null)}>
+                <Text style={styles.modalCancelText}>Keep it</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                testID="myq-cancel-confirm"
+                style={styles.modalConfirm}
+                onPress={doCancel}
+              >
+                <Text style={styles.modalConfirmText}>Confirm cancel</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -221,79 +283,59 @@ const styles = StyleSheet.create({
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   container: { padding: SPACING.lg, gap: SPACING.md, paddingBottom: SPACING.xl * 2 },
   topLabel: { fontSize: 11, letterSpacing: 2, color: COLORS.textMuted, fontWeight: '700' },
-  serviceName: { fontSize: 28, fontWeight: '500', color: COLORS.primary, letterSpacing: -0.5 },
-  providerName: { fontSize: 14, color: COLORS.textMuted, marginBottom: SPACING.sm },
+  heroTitle: { fontSize: 32, fontWeight: '300', color: COLORS.primary, letterSpacing: -1, marginBottom: SPACING.sm },
+  apptCard: {
+    backgroundColor: COLORS.surface, borderRadius: RADIUS.card,
+    borderWidth: 1, borderColor: COLORS.border, padding: SPACING.md, gap: SPACING.sm,
+  },
+  apptHeader: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm },
+  svcName: { fontSize: 18, fontWeight: '600', color: COLORS.textMain },
+  svcProvider: { fontSize: 12, color: COLORS.textMuted, marginTop: 2 },
   statusPill: {
-    alignSelf: 'flex-start',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: RADIUS.pill,
-    borderWidth: 1,
+    flexDirection: 'row', alignItems: 'center', gap: 6,
+    paddingHorizontal: 10, paddingVertical: 4,
+    borderRadius: RADIUS.pill, borderWidth: 1,
   },
-  statusDot: { width: 8, height: 8, borderRadius: 4 },
-  statusText: { fontSize: 12, fontWeight: '600' },
-  hero: {
-    backgroundColor: COLORS.surface,
-    borderRadius: RADIUS.card,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    padding: SPACING.xl,
-    alignItems: 'center',
-    marginTop: SPACING.md,
+  statusDot: { width: 6, height: 6, borderRadius: 3 },
+  statusText: { fontSize: 11, fontWeight: '600' },
+  hero: { alignItems: 'center', paddingVertical: SPACING.md, backgroundColor: COLORS.surfaceMuted, borderRadius: RADIUS.input },
+  youArePrefix: { fontSize: 10, letterSpacing: 2, color: COLORS.textMuted, fontWeight: '700' },
+  positionText: { fontSize: 72, fontWeight: '800', color: COLORS.primary, letterSpacing: -3, lineHeight: 76 },
+  positionSub: { fontSize: 13, color: COLORS.textMuted, marginTop: 2 },
+  nowText: { fontSize: 48, fontWeight: '800', color: COLORS.statusRunning, letterSpacing: -2 },
+  scheduledBox: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.surfaceMuted, padding: SPACING.md, borderRadius: RADIUS.input },
+  schedDate: { fontSize: 16, fontWeight: '600', color: COLORS.primary },
+  schedTime: { fontSize: 13, color: COLORS.textMuted, marginTop: 2 },
+  tokenText: { fontSize: 18, fontWeight: '700', color: COLORS.accent },
+  rescheduledNote: { fontSize: 11, color: COLORS.statusPaused, fontStyle: 'italic', textAlign: 'center' },
+  cancelRow: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
+    paddingVertical: 10, marginTop: 4,
   },
-  youArePrefix: { fontSize: 12, letterSpacing: 2, color: COLORS.textMuted, fontWeight: '700' },
-  positionText: { fontSize: 140, fontWeight: '800', color: COLORS.primary, letterSpacing: -6, lineHeight: 150 },
-  positionSub: { fontSize: 14, color: COLORS.textMuted, marginTop: -8 },
-  nowText: { fontSize: 80, fontWeight: '800', color: COLORS.statusRunning, letterSpacing: -3, marginTop: 4 },
-  nowSub: { fontSize: 14, color: COLORS.statusRunning, marginTop: 4 },
-  statRow: { flexDirection: 'row', gap: SPACING.md },
-  statCard: {
-    flex: 1,
-    backgroundColor: COLORS.surface,
-    borderRadius: RADIUS.card,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    padding: SPACING.md,
-    alignItems: 'center',
-  },
-  statLabel: { fontSize: 10, letterSpacing: 1.5, color: COLORS.textMuted, fontWeight: '700' },
-  statValue: { fontSize: 22, fontWeight: '600', color: COLORS.primary, marginTop: 4 },
-  nowServingCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: COLORS.surfaceMuted,
-    borderRadius: RADIUS.input,
-    padding: SPACING.md,
-  },
-  nsLabel: { fontSize: 11, letterSpacing: 1.5, color: COLORS.textMuted, fontWeight: '700' },
-  nsValue: { fontSize: 16, fontWeight: '600', color: COLORS.accent },
-  cancelBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    padding: SPACING.md,
-    marginTop: SPACING.md,
-  },
-  cancelText: { color: COLORS.statusDelayed, fontSize: 14, fontWeight: '500' },
+  cancelText: { color: COLORS.statusDelayed, fontSize: 13, fontWeight: '500' },
   empty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: SPACING.xl, gap: SPACING.md },
-  emptyIconBox: {
-    width: 96, height: 96, borderRadius: 48,
-    backgroundColor: COLORS.surfaceMuted,
-    alignItems: 'center', justifyContent: 'center',
-  },
+  emptyIconBox: { width: 96, height: 96, borderRadius: 48, backgroundColor: COLORS.surfaceMuted, alignItems: 'center', justifyContent: 'center' },
   emptyTitle: { fontSize: 22, fontWeight: '500', color: COLORS.primary, marginTop: SPACING.md },
   emptySub: { fontSize: 14, color: COLORS.textMuted, textAlign: 'center', maxWidth: 260 },
-  primaryBtn: {
-    backgroundColor: COLORS.primary,
-    paddingHorizontal: SPACING.xl,
-    paddingVertical: 14,
-    borderRadius: RADIUS.pill,
-    marginTop: SPACING.md,
-  },
+  primaryBtn: { backgroundColor: COLORS.primary, paddingHorizontal: SPACING.xl, paddingVertical: 14, borderRadius: RADIUS.pill, marginTop: SPACING.md },
   primaryBtnText: { color: '#fff', fontWeight: '600', fontSize: 15 },
+  modalRoot: { flex: 1, justifyContent: 'flex-end' },
+  modalBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.4)' },
+  modalCard: {
+    backgroundColor: COLORS.surface, borderTopLeftRadius: 28, borderTopRightRadius: 28,
+    padding: SPACING.lg, paddingBottom: SPACING.xl, gap: SPACING.sm,
+  },
+  modalHandle: { width: 40, height: 4, borderRadius: 2, backgroundColor: COLORS.border, alignSelf: 'center', marginBottom: SPACING.sm },
+  modalTitle: { fontSize: 20, fontWeight: '600', color: COLORS.primary },
+  modalSub: { fontSize: 13, color: COLORS.textMuted, marginBottom: SPACING.sm },
+  modalInput: {
+    borderWidth: 1, borderColor: COLORS.border, borderRadius: RADIUS.input,
+    padding: SPACING.md, fontSize: 15, color: COLORS.textMain, backgroundColor: COLORS.surface,
+    textAlignVertical: 'top',
+  },
+  modalActions: { flexDirection: 'row', gap: SPACING.sm, marginTop: SPACING.md },
+  modalCancel: { flex: 1, paddingVertical: 14, alignItems: 'center', borderRadius: RADIUS.pill, backgroundColor: COLORS.surfaceMuted },
+  modalCancelText: { color: COLORS.textMain, fontWeight: '500' },
+  modalConfirm: { flex: 2, paddingVertical: 14, alignItems: 'center', borderRadius: RADIUS.pill, backgroundColor: COLORS.statusDelayed },
+  modalConfirmText: { color: '#fff', fontWeight: '600' },
 });

@@ -11,6 +11,7 @@ import {
   TextInput,
   KeyboardAvoidingView,
   Platform,
+  Linking,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -30,6 +31,14 @@ export default function StaffDashboard() {
   const [walkInModal, setWalkInModal] = useState(false);
   const [walkInName, setWalkInName] = useState('');
   const [walkInPhone, setWalkInPhone] = useState('');
+  const [bookingsDate, setBookingsDate] = useState<string>(new Date().toISOString().slice(0, 10));
+  const [bookings, setBookings] = useState<any[]>([]);
+  const [selectedAppt, setSelectedAppt] = useState<any | null>(null);
+  const [apptUser, setApptUser] = useState<any | null>(null);
+  const [rescheduleDate, setRescheduleDate] = useState<string>('');
+  const [rescheduleTime, setRescheduleTime] = useState<string>('');
+  const [slotEditorDate, setSlotEditorDate] = useState<string | null>(null);
+  const [slotEditorSlots, setSlotEditorSlots] = useState<any[]>([]);
   const wsRef = useRef<WebSocket | null>(null);
 
   const loadServices = useCallback(async () => {
@@ -119,8 +128,106 @@ export default function StaffDashboard() {
         method: 'POST',
         body: JSON.stringify({ unavailable_dates: next }),
       }, token);
-      // update local list
       setServices((prev) => prev.map((s) => s.service_id === selected ? updated : s));
+    } catch (e: any) {
+      Alert.alert('Error', e.message);
+    }
+  };
+
+  const openSlotEditor = async (iso: string) => {
+    if (!selected) return;
+    setSlotEditorDate(iso);
+    try {
+      const r = await apiRequest(`/services/${selected}/slots?date=${iso}`, { method: 'GET' }, token);
+      setSlotEditorSlots(r.slots || []);
+    } catch {
+      setSlotEditorSlots([]);
+    }
+  };
+
+  const toggleSlotBlocked = async (time: string) => {
+    if (!selected || !service || !slotEditorDate) return;
+    const current = service.unavailable_slots || {};
+    const forDate = new Set((current[slotEditorDate] || []) as string[]);
+    if (forDate.has(time)) forDate.delete(time); else forDate.add(time);
+    const next = { ...current, [slotEditorDate]: Array.from(forDate) };
+    try {
+      const updated = await apiRequest(`/services/${selected}/availability`, {
+        method: 'POST',
+        body: JSON.stringify({ unavailable_slots: next }),
+      }, token);
+      setServices((prev) => prev.map((s) => s.service_id === selected ? updated : s));
+      // Refresh slot grid locally
+      setSlotEditorSlots((prev) => prev.map((s) => s.time === time ? { ...s, blocked: !s.blocked, available: s.blocked } : s));
+    } catch (e: any) {
+      Alert.alert('Error', e.message);
+    }
+  };
+
+  const loadBookings = useCallback(async () => {
+    if (!selected || !bookingsDate) return;
+    try {
+      const r = await apiRequest(`/appointments/by-date?service_id=${selected}&date=${bookingsDate}`, { method: 'GET' }, token);
+      setBookings(r.appointments || []);
+    } catch {
+      setBookings([]);
+    }
+  }, [selected, bookingsDate, token]);
+
+  useEffect(() => { loadBookings(); }, [loadBookings]);
+
+  const openApptDetail = async (a: any) => {
+    setSelectedAppt(a);
+    setApptUser(null);
+    setRescheduleDate(a.scheduled_date || '');
+    setRescheduleTime(a.scheduled_time || '');
+    if (a.user_id && !a.user_id.startsWith('walkin_')) {
+      try {
+        const u = await apiRequest(`/users/${a.user_id}`, { method: 'GET' }, token);
+        setApptUser(u);
+      } catch {
+        setApptUser({ name: a.user_name, phone: a.user_phone });
+      }
+    } else {
+      setApptUser({ name: a.user_name, phone: a.user_phone, walkin: true });
+    }
+  };
+
+  const staffCancelAppt = async () => {
+    if (!selectedAppt) return;
+    Alert.prompt?.('Reason', 'Why cancel?', async (reason) => {
+      try {
+        await apiRequest(`/appointments/${selectedAppt.appointment_id}/cancel`, {
+          method: 'POST',
+          body: JSON.stringify({ reason: reason || 'Staff cancelled' }),
+        }, token);
+        setSelectedAppt(null);
+        loadBookings();
+      } catch (e: any) { Alert.alert('Error', e.message); }
+    });
+    // Fallback for web (Alert.prompt not supported)
+    if (!(Alert as any).prompt) {
+      try {
+        await apiRequest(`/appointments/${selectedAppt.appointment_id}/cancel`, {
+          method: 'POST',
+          body: JSON.stringify({ reason: 'Staff cancelled' }),
+        }, token);
+        setSelectedAppt(null);
+        loadBookings();
+      } catch (e: any) { Alert.alert('Error', e.message); }
+    }
+  };
+
+  const staffReschedule = async () => {
+    if (!selectedAppt || !rescheduleDate || !rescheduleTime) return;
+    try {
+      await apiRequest(`/appointments/${selectedAppt.appointment_id}/reschedule`, {
+        method: 'POST',
+        body: JSON.stringify({ scheduled_date: rescheduleDate, scheduled_time: rescheduleTime }),
+      }, token);
+      setSelectedAppt(null);
+      loadBookings();
+      Alert.alert('Rescheduled', `Appointment moved to ${rescheduleDate} at ${rescheduleTime}`);
     } catch (e: any) {
       Alert.alert('Error', e.message);
     }
@@ -247,25 +354,75 @@ export default function StaffDashboard() {
           </View>
         </View>
 
+        <Text style={styles.sectionTitle}>BOOKINGS · {bookingsDate}</Text>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, marginBottom: 8 }}>
+          {Array.from({ length: 14 }).map((_, i) => {
+            const d = new Date();
+            d.setDate(d.getDate() + i);
+            const iso = d.toISOString().slice(0, 10);
+            const active = bookingsDate === iso;
+            return (
+              <TouchableOpacity
+                key={iso}
+                testID={`staff-bookings-date-${iso}`}
+                onPress={() => setBookingsDate(iso)}
+                style={[styles.dayPill, active && styles.dayPillActive]}
+              >
+                <Text style={[styles.dayDow, active && { color: '#fff' }]}>
+                  {d.toLocaleDateString('en', { weekday: 'short' }).toUpperCase()}
+                </Text>
+                <Text style={[styles.dayNum, active && { color: '#fff' }]}>{d.getDate()}</Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+
+        {bookings.length === 0 ? (
+          <View style={styles.emptyBox}><Text style={styles.emptyText}>No appointments on this day</Text></View>
+        ) : (
+          bookings.map((a: any) => (
+            <TouchableOpacity
+              key={a.appointment_id}
+              testID={`staff-booking-${a.appointment_id}`}
+              style={styles.bookingRow}
+              onPress={() => openApptDetail(a)}
+            >
+              <View style={styles.bookingTimeBox}>
+                <Text style={styles.bookingTime}>{a.scheduled_time || '—'}</Text>
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.bookingName}>{a.user_name}</Text>
+                <Text style={styles.bookingMeta}>
+                  {a.user_phone ? a.user_phone + ' · ' : ''}Token #{a.queue_number} · {a.status}
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={COLORS.textMuted} />
+            </TouchableOpacity>
+          ))
+        )}
+
         <Text style={styles.sectionTitle}>AVAILABILITY · NEXT 30 DAYS</Text>
-        <Text style={styles.availHint}>Tap a date to mark it unavailable. Customers won&apos;t be able to book that day.</Text>
+        <Text style={styles.availHint}>Tap a date for slot-level control · Long-press to mark the whole day off.</Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
           {Array.from({ length: 30 }).map((_, i) => {
             const d = new Date();
             d.setDate(d.getDate() + i);
             const iso = d.toISOString().slice(0, 10);
             const off = (service?.unavailable_dates || []).includes(iso);
+            const hasPartial = Boolean(((service?.unavailable_slots || {})[iso] || []).length);
             return (
               <TouchableOpacity
                 key={iso}
                 testID={`staff-avail-${iso}`}
-                onPress={() => toggleDateUnavailable(iso)}
+                onPress={() => openSlotEditor(iso)}
+                onLongPress={() => toggleDateUnavailable(iso)}
                 style={[styles.availCell, off && styles.availCellOff]}
               >
                 <Text style={[styles.availDow, off && { color: '#fff' }]}>
                   {d.toLocaleDateString('en', { weekday: 'short' }).toUpperCase()}
                 </Text>
                 <Text style={[styles.availNum, off && { color: '#fff' }]}>{d.getDate()}</Text>
+                {hasPartial && !off ? <View style={styles.partialDot} /> : null}
               </TouchableOpacity>
             );
           })}
@@ -364,6 +521,109 @@ export default function StaffDashboard() {
             </View>
           </View>
         </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Appointment detail / reschedule / cancel modal */}
+      <Modal visible={!!selectedAppt} animationType="slide" transparent onRequestClose={() => setSelectedAppt(null)}>
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.modalRoot}>
+          <TouchableOpacity style={styles.modalBackdrop} activeOpacity={1} onPress={() => setSelectedAppt(null)} />
+          <View style={styles.modalCard}>
+            <View style={styles.modalHandle} />
+            {selectedAppt ? (
+              <>
+                <Text style={styles.modalTitle}>{apptUser?.name || selectedAppt.user_name}</Text>
+                {apptUser?.email ? <Text style={styles.modalSub}>{apptUser.email}</Text> : null}
+                {apptUser?.phone ? (
+                  <TouchableOpacity onPress={() => Linking.openURL(`tel:${apptUser.phone}`)}>
+                    <Text style={[styles.modalSub, { color: COLORS.accent }]}>📞 {apptUser.phone}</Text>
+                  </TouchableOpacity>
+                ) : null}
+                {apptUser?.address ? <Text style={styles.modalSub}>{apptUser.address}</Text> : null}
+                <Text style={styles.apptBadge}>
+                  Token #{selectedAppt.queue_number} · {selectedAppt.scheduled_time || 'live queue'} · {selectedAppt.status}
+                </Text>
+                {selectedAppt.cancellation_reason ? (
+                  <Text style={styles.cancelReasonText}>Reason: {selectedAppt.cancellation_reason}</Text>
+                ) : null}
+
+                <Text style={styles.label}>RESCHEDULE TO</Text>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <TextInput
+                    testID="staff-resched-date"
+                    value={rescheduleDate}
+                    onChangeText={setRescheduleDate}
+                    placeholder="YYYY-MM-DD"
+                    placeholderTextColor={COLORS.textMuted}
+                    style={[styles.modalInput, { flex: 2 }]}
+                  />
+                  <TextInput
+                    testID="staff-resched-time"
+                    value={rescheduleTime}
+                    onChangeText={setRescheduleTime}
+                    placeholder="HH:MM"
+                    placeholderTextColor={COLORS.textMuted}
+                    style={[styles.modalInput, { flex: 1 }]}
+                  />
+                </View>
+
+                <View style={styles.modalActions}>
+                  <TouchableOpacity
+                    testID="staff-appt-cancel-btn"
+                    style={[styles.modalCancel, { backgroundColor: COLORS.statusDelayedBg }]}
+                    onPress={staffCancelAppt}
+                  >
+                    <Text style={[styles.modalCancelText, { color: COLORS.statusDelayed }]}>Cancel appt</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    testID="staff-appt-resched-btn"
+                    style={styles.modalConfirm}
+                    onPress={staffReschedule}
+                    disabled={!rescheduleDate || !rescheduleTime}
+                  >
+                    <Text style={styles.modalConfirmText}>Reschedule</Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+            ) : null}
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Slot-level availability editor */}
+      <Modal visible={!!slotEditorDate} animationType="slide" transparent onRequestClose={() => setSlotEditorDate(null)}>
+        <View style={styles.modalRoot}>
+          <TouchableOpacity style={styles.modalBackdrop} activeOpacity={1} onPress={() => setSlotEditorDate(null)} />
+          <View style={[styles.modalCard, { maxHeight: '80%' }]}>
+            <View style={styles.modalHandle} />
+            <Text style={styles.modalTitle}>Slots · {slotEditorDate}</Text>
+            <Text style={styles.modalSub}>Tap a slot to block/unblock it for customers.</Text>
+            <ScrollView>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                {slotEditorSlots.map((s) => (
+                  <TouchableOpacity
+                    key={s.time}
+                    testID={`staff-slot-toggle-${s.time}`}
+                    style={[
+                      styles.slotEditCell,
+                      s.blocked && { backgroundColor: COLORS.statusDelayed, borderColor: COLORS.statusDelayed },
+                      s.booked > 0 && !s.blocked && { backgroundColor: COLORS.statusPausedBg },
+                    ]}
+                    onPress={() => toggleSlotBlocked(s.time)}
+                  >
+                    <Text style={[styles.slotEditTime, s.blocked && { color: '#fff' }]}>{s.time}</Text>
+                    {s.booked > 0 ? <Text style={styles.slotEditBooked}>{s.booked}/{s.capacity}</Text> : null}
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </ScrollView>
+            <TouchableOpacity
+              style={[styles.modalConfirm, { marginTop: SPACING.md }]}
+              onPress={() => setSlotEditorDate(null)}
+            >
+              <Text style={styles.modalConfirmText}>Done</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
       </Modal>
     </SafeAreaView>
   );
@@ -467,12 +727,6 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.statusRunningBg,
     borderRadius: 16,
   },
-  modalConfirmText: { color: '#fff', fontWeight: '600' },
-  callBtn: {
-    padding: 8, marginRight: 4,
-    backgroundColor: COLORS.statusRunningBg,
-    borderRadius: 16,
-  },
   availHint: { fontSize: 11, color: COLORS.textMuted, marginBottom: SPACING.xs },
   availCell: {
     width: 48, paddingVertical: 8, alignItems: 'center',
@@ -482,4 +736,38 @@ const styles = StyleSheet.create({
   availCellOff: { backgroundColor: COLORS.statusDelayed, borderColor: COLORS.statusDelayed },
   availDow: { fontSize: 9, letterSpacing: 1, color: COLORS.textMuted, fontWeight: '600' },
   availNum: { fontSize: 16, fontWeight: '700', color: COLORS.primary, marginTop: 2 },
+  partialDot: {
+    position: 'absolute', top: 4, right: 4, width: 6, height: 6,
+    borderRadius: 3, backgroundColor: COLORS.statusPaused,
+  },
+  dayPill: {
+    width: 56, paddingVertical: 8, alignItems: 'center',
+    borderRadius: RADIUS.input, borderWidth: 1, borderColor: COLORS.border,
+    backgroundColor: COLORS.surface,
+  },
+  dayPillActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
+  dayDow: { fontSize: 9, letterSpacing: 1, color: COLORS.textMuted, fontWeight: '600' },
+  dayNum: { fontSize: 18, fontWeight: '700', color: COLORS.primary, marginTop: 2 },
+  bookingRow: {
+    flexDirection: 'row', alignItems: 'center', gap: SPACING.md,
+    padding: SPACING.sm, backgroundColor: COLORS.surface,
+    borderRadius: RADIUS.input, borderWidth: 1, borderColor: COLORS.border,
+  },
+  bookingTimeBox: {
+    width: 60, paddingVertical: 6, alignItems: 'center',
+    backgroundColor: COLORS.surfaceMuted, borderRadius: RADIUS.input,
+  },
+  bookingTime: { fontSize: 13, fontWeight: '700', color: COLORS.primary },
+  bookingName: { fontSize: 14, fontWeight: '600', color: COLORS.textMain },
+  bookingMeta: { fontSize: 11, color: COLORS.textMuted, marginTop: 2 },
+  apptBadge: { fontSize: 12, color: COLORS.textMuted, marginTop: SPACING.sm, textTransform: 'capitalize' },
+  cancelReasonText: { fontSize: 13, color: COLORS.statusDelayed, marginTop: 4, fontStyle: 'italic' },
+  label: { fontSize: 10, letterSpacing: 1.5, color: COLORS.textMuted, fontWeight: '700', marginTop: SPACING.md },
+  slotEditCell: {
+    paddingHorizontal: 12, paddingVertical: 8,
+    borderRadius: RADIUS.pill, borderWidth: 1, borderColor: COLORS.border,
+    backgroundColor: COLORS.surface, alignItems: 'center', minWidth: 70,
+  },
+  slotEditTime: { fontSize: 12, color: COLORS.textMain, fontWeight: '600' },
+  slotEditBooked: { fontSize: 9, color: COLORS.statusPaused, marginTop: 2 },
 });

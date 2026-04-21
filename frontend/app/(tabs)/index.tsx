@@ -16,6 +16,7 @@ import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth, apiRequest } from '../../auth';
 import { COLORS, SPACING, RADIUS } from '../../theme';
+import SwiqLogo from '../../components/SwiqLogo';
 
 interface Service {
   service_id: string;
@@ -110,6 +111,13 @@ export default function Discover() {
         contentContainerStyle={styles.container}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} tintColor={COLORS.primary} />}
       >
+        <View style={styles.topBrandRow}>
+          <SwiqLogo size="md" withTick withTagline={false} />
+          <TouchableOpacity onPress={() => router.push('/(tabs)/scan')} style={styles.brandScanBtn} testID="discover-scan-shortcut">
+            <Ionicons name="qr-code-outline" size={18} color={COLORS.accent} />
+          </TouchableOpacity>
+        </View>
+
         <View style={styles.header}>
           <Text style={styles.hello}>Hi, {user?.name?.split(' ')[0] || 'there'}</Text>
           <Text style={styles.heroTitle}>Skip the wait.{'\n'}Live your queue.</Text>
@@ -229,6 +237,19 @@ const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: COLORS.background },
   loadingBox: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   container: { padding: SPACING.lg, gap: SPACING.lg, paddingBottom: SPACING.xl * 2 },
+  topBrandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: -4,
+    marginBottom: -6,
+  },
+  brandScanBtn: {
+    width: 38, height: 38, borderRadius: 19,
+    backgroundColor: COLORS.surfaceMuted,
+    alignItems: 'center', justifyContent: 'center',
+    borderWidth: 1, borderColor: COLORS.border,
+  },
   header: { gap: SPACING.sm },
   hello: { fontSize: 14, letterSpacing: 1, color: COLORS.textMuted, textTransform: 'uppercase' },
   heroTitle: { fontSize: 34, fontWeight: '300', color: COLORS.primary, letterSpacing: -1, lineHeight: 40 },

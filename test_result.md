@@ -193,6 +193,17 @@ frontend:
         /app/frontend/assets/images/icon.png, adaptive-icon.png, splash-icon.png, favicon.png
       so iOS/Android app icon and native splash both reflect the new brand.
 
+  - agent: "main"
+    message: |
+      User feedback: splash was "too much" (big glow, letters too big). Simplified:
+      - SWIQ letters now medium (fontSize 44, was 108)
+      - Removed the big green glow circle behind the logo
+      - Only two very subtle background accent orbs (small, corners)
+      - Small loader dots still at bottom
+      - "SKIP THE WAIT · LIVE QUEUE" pill kept
+      Also created a reusable SwiqLogo component (/app/frontend/components/SwiqLogo.tsx) with sm/md/lg sizes
+      and placed it at the TOP of the Discover tab so the brand is visible everywhere users start, along
+      with a small QR-scan shortcut button on the right. No backend changes.
       No backend changes.
     status_history:
       - working: "NA"

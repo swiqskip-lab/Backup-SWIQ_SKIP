@@ -151,6 +151,8 @@ export default function EditProfile() {
             slot_minutes: svc.slot_minutes || 15,
             shifts: svc.shifts || [],
             date_shift_overrides: svc.date_shift_overrides || {},
+            unavailable_dates: svc.unavailable_dates || [],
+            unavailable_slots: svc.unavailable_slots || {},
           }),
         }, token);
       }
@@ -293,77 +295,14 @@ export default function EditProfile() {
                 <Text style={styles.label}>GOOGLE MAPS URL</Text>
                 <TextInput testID="edit-profile-map" value={svc.map_url || ''} onChangeText={(t) => updateSvc({ map_url: t })} style={styles.input} placeholder="https://maps.google.com/?q=Your+Address" placeholderTextColor={COLORS.textMuted} autoCapitalize="none" />
 
-                <Text style={styles.label}>DAILY SHIFTS</Text>
-                <Text style={styles.hint}>Define up to 4 shifts per day (e.g. Morning, Afternoon, Evening, Night). Customers will only see time slots inside enabled shifts. Leave all shifts OFF to fall back to the single "Working hours" window below.</Text>
-                {(() => {
-                  const defaults = [
-                    { label: 'Morning', start: '09:00', end: '12:00' },
-                    { label: 'Afternoon', start: '14:00', end: '17:00' },
-                    { label: 'Evening', start: '18:00', end: '20:00' },
-                    { label: 'Night', start: '21:00', end: '23:00' },
-                  ];
-                  const current = (svc.shifts && svc.shifts.length) ? svc.shifts : defaults.map((d) => ({ ...d, enabled: false }));
-                  // Pad to 4 entries
-                  while (current.length < 4) current.push({ ...defaults[current.length], enabled: false });
-                  const updateShift = (i: number, patch: any) => {
-                    const next = [...current];
-                    next[i] = { ...next[i], ...patch };
-                    updateSvc({ shifts: next });
-                  };
-                  return current.slice(0, 4).map((sh: any, i: number) => (
-                    <View key={i} style={styles.shiftCard} testID={`edit-profile-shift-${i}`}>
-                      <View style={styles.shiftHead}>
-                        <View style={styles.shiftLabelWrap}>
-                          <Text style={styles.shiftTitle}>{sh.label || defaults[i].label}</Text>
-                          <Text style={styles.shiftSub}>{sh.enabled ? 'Enabled' : 'Off'}</Text>
-                        </View>
-                        <TouchableOpacity
-                          testID={`edit-profile-shift-${i}-toggle`}
-                          onPress={() => updateShift(i, { enabled: !sh.enabled })}
-                          style={[styles.toggleBtn, sh.enabled && styles.toggleBtnOn]}
-                        >
-                          <View style={[styles.toggleDot, sh.enabled && styles.toggleDotOn]} />
-                        </TouchableOpacity>
-                      </View>
-                      {sh.enabled ? (
-                        <>
-                          <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
-                            <View style={{ flex: 1 }}>
-                              <TimePickerField label="START" value={sh.start || defaults[i].start} onChange={(t) => updateShift(i, { start: t })} testID={`edit-profile-shift-${i}-start`} />
-                            </View>
-                            <View style={{ flex: 1 }}>
-                              <TimePickerField label="END" value={sh.end || defaults[i].end} onChange={(t) => updateShift(i, { end: t })} testID={`edit-profile-shift-${i}-end`} />
-                            </View>
-                          </View>
-                          <View style={{ flexDirection: 'row', gap: 8, marginTop: 6, alignItems: 'center' }}>
-                            <Text style={styles.miniLabel}>SLOT MINUTES (per person)</Text>
-                            <TextInput
-                              testID={`edit-profile-shift-${i}-slotmin`}
-                              value={String(sh.slot_minutes || '')}
-                              onChangeText={(t) => {
-                                const n = parseInt(t);
-                                updateShift(i, { slot_minutes: isNaN(n) ? undefined : n });
-                              }}
-                              placeholder="default"
-                              keyboardType="numeric"
-                              placeholderTextColor={COLORS.textMuted}
-                              style={[styles.input, { width: 80, textAlign: 'center' }]}
-                            />
-                          </View>
-                        </>
-                      ) : null}
-                    </View>
-                  ));
-                })()}
-
                 <Text style={styles.label}>DATE-SPECIFIC AVAILABILITY (Next 30 days)</Text>
                 <Text style={styles.hint}>
-                  Pick any date in the next 30 days to override the 4 daily shifts just for that day.
-                  Days without an override use your general daily shifts above.
+                  Tap a date for slot-level control · Long-press to mark the whole day off.
                 </Text>
                 {(() => {
                   const overrides: Record<string, any[]> = svc.date_shift_overrides || {};
-                  const genericShifts = (svc.shifts && svc.shifts.length) ? svc.shifts : [];
+                  const unavailableDates: string[] = svc.unavailable_dates || [];
+                  const unavailableSlots: Record<string, string[]> = svc.unavailable_slots || {};
                   const defaults = [
                     { label: 'Morning', start: '09:00', end: '12:00' },
                     { label: 'Afternoon', start: '14:00', end: '17:00' },
@@ -394,23 +333,42 @@ export default function EditProfile() {
                   const resetOverride = (date: string) => {
                     const next = { ...(svc.date_shift_overrides || {}) };
                     delete next[date];
-                    updateSvc({ date_shift_overrides: next });
+                    // Also clear per-slot blocks for this date
+                    const nextSlots = { ...(svc.unavailable_slots || {}) };
+                    delete nextSlots[date];
+                    updateSvc({ date_shift_overrides: next, unavailable_slots: nextSlots });
                     setSelectedOverrideDate(null);
                   };
+                  const toggleDayOff = (date: string) => {
+                    const cur = svc.unavailable_dates || [];
+                    const next = cur.includes(date)
+                      ? cur.filter((d: string) => d !== date)
+                      : [...cur, date];
+                    updateSvc({ unavailable_dates: next });
+                    // If turning off while panel is open for this date, collapse it
+                    if (!cur.includes(date) && selectedOverrideDate === date) {
+                      setSelectedOverrideDate(null);
+                    }
+                  };
                   const selectDate = (date: string) => {
+                    // If date is marked off, tapping it re-opens nothing — user must long-press to re-enable
+                    if ((svc.unavailable_dates || []).includes(date)) {
+                      setSelectedOverrideDate(date);
+                      return;
+                    }
                     setSelectedOverrideDate(date);
-                    // Seed the override with current generic shifts (or defaults) if not set yet
                     if (!overrides[date]) {
-                      const seed = (genericShifts.length ? genericShifts : defaults.map((d) => ({ ...d, enabled: false })))
-                        .slice(0, 4)
-                        .map((s: any) => ({ ...s }));
-                      while (seed.length < 4) seed.push({ ...defaults[seed.length], enabled: false });
+                      const seed = defaults.map((d) => ({ ...d, enabled: false }));
+                      // Default: enable Morning + Afternoon for convenience
+                      seed[0].enabled = true;
+                      seed[1].enabled = true;
                       setOverrideShifts(date, seed);
                     }
                   };
 
                   const activeDate = selectedOverrideDate;
-                  const activeShifts = activeDate && overrides[activeDate]
+                  const isActiveDayOff = activeDate ? unavailableDates.includes(activeDate) : false;
+                  const activeShifts: any[] | null = activeDate && overrides[activeDate]
                     ? overrides[activeDate]
                     : null;
 
@@ -428,6 +386,54 @@ export default function EditProfile() {
                     } catch { return iso; }
                   };
 
+                  // Compute slot times for the active date from its shifts (mirrors backend logic)
+                  const toMin = (hhmm: string) => { const [h, m] = hhmm.split(':').map(Number); return h * 60 + m; };
+                  const toHHMM = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+                  const computeSlots = (dateShifts: any[] | null) => {
+                    if (!dateShifts) return [] as Array<{ time: string; shift: string }>;
+                    const stepDefault = svc.slot_minutes || 15;
+                    const out: Array<{ time: string; shift: string }> = [];
+                    for (const sh of dateShifts) {
+                      if (!sh.enabled) continue;
+                      try {
+                        const step = parseInt(sh.slot_minutes) || stepDefault;
+                        let cur = toMin(sh.start);
+                        const end = toMin(sh.end);
+                        while (cur + step <= end) {
+                          out.push({ time: toHHMM(cur), shift: sh.label || '' });
+                          cur += step;
+                        }
+                      } catch {}
+                    }
+                    // dedupe & sort
+                    const seen = new Set<string>();
+                    return out
+                      .sort((a, b) => a.time.localeCompare(b.time))
+                      .filter((s) => (seen.has(s.time) ? false : (seen.add(s.time), true)));
+                  };
+                  const activeSlots = activeDate && !isActiveDayOff ? computeSlots(activeShifts) : [];
+                  const activeBlockedSet = new Set(
+                    activeDate ? (unavailableSlots[activeDate] || []) : []
+                  );
+                  const toggleSlotBlock = (time: string) => {
+                    if (!activeDate) return;
+                    const next = { ...(svc.unavailable_slots || {}) };
+                    const forDate = new Set(next[activeDate] || []);
+                    if (forDate.has(time)) forDate.delete(time); else forDate.add(time);
+                    next[activeDate] = Array.from(forDate);
+                    if (next[activeDate].length === 0) delete next[activeDate];
+                    updateSvc({ unavailable_slots: next });
+                  };
+
+                  const to12h = (hhmm: string) => {
+                    try {
+                      const [h, m] = hhmm.split(':').map(Number);
+                      const ampm = h >= 12 ? 'PM' : 'AM';
+                      const h12 = h % 12 === 0 ? 12 : h % 12;
+                      return `${h12}:${String(m).padStart(2, '0')} ${ampm}`;
+                    } catch { return hhmm; }
+                  };
+
                   return (
                     <>
                       <ScrollView
@@ -438,39 +444,78 @@ export default function EditProfile() {
                       >
                         {days.map((d) => {
                           const hasOverride = !!overrides[d.iso] && overrides[d.iso].length > 0;
+                          const dayOff = unavailableDates.includes(d.iso);
+                          const hasPartialBlock = ((unavailableSlots[d.iso] || []).length > 0);
                           const isSelected = selectedOverrideDate === d.iso;
                           return (
                             <TouchableOpacity
                               key={d.iso}
                               testID={`edit-profile-date-chip-${d.iso}`}
                               onPress={() => selectDate(d.iso)}
+                              onLongPress={() => toggleDayOff(d.iso)}
+                              delayLongPress={450}
                               style={[
                                 styles.dateChip,
-                                isSelected && styles.dateChipActive,
-                                hasOverride && !isSelected && styles.dateChipOverride,
+                                isSelected && !dayOff && styles.dateChipActive,
+                                hasOverride && !isSelected && !dayOff && styles.dateChipOverride,
+                                dayOff && styles.dateChipOff,
                               ]}
                             >
-                              <Text style={[styles.dateChipDow, isSelected && { color: '#fff' }]}>
+                              <Text style={[
+                                styles.dateChipDow,
+                                (isSelected && !dayOff) && { color: '#fff' },
+                                dayOff && { color: '#fff' },
+                              ]}>
                                 {d.isToday ? 'TODAY' : d.dow.toUpperCase()}
                               </Text>
-                              <Text style={[styles.dateChipDay, isSelected && { color: '#fff' }]}>
+                              <Text style={[
+                                styles.dateChipDay,
+                                (isSelected && !dayOff) && { color: '#fff' },
+                                dayOff && { color: '#fff' },
+                              ]}>
                                 {d.day}
                               </Text>
-                              <Text style={[styles.dateChipMonth, isSelected && { color: '#fff' }]}>
-                                {d.month}
+                              <Text style={[
+                                styles.dateChipMonth,
+                                (isSelected && !dayOff) && { color: '#fff' },
+                                dayOff && { color: '#fff' },
+                              ]}>
+                                {dayOff ? 'OFF' : d.month}
                               </Text>
-                              {hasOverride ? <View style={[styles.dateChipDot, isSelected && { backgroundColor: '#fff' }]} /> : null}
+                              {hasOverride && !dayOff ? (
+                                <View style={[styles.dateChipDot, isSelected && { backgroundColor: '#fff' }]} />
+                              ) : null}
+                              {hasPartialBlock && !dayOff ? (
+                                <View style={[styles.dateChipDot, { right: 20, backgroundColor: COLORS.statusDelayed }, isSelected && { backgroundColor: '#fff' }]} />
+                              ) : null}
                             </TouchableOpacity>
                           );
                         })}
                       </ScrollView>
 
-                      {activeDate && activeShifts ? (
+                      {activeDate && isActiveDayOff ? (
                         <View style={styles.overrideBox} testID="edit-profile-override-panel">
                           <View style={styles.overrideHead}>
                             <View style={{ flex: 1 }}>
-                              <Text style={styles.overrideTitle}>Overrides for {prettyDate(activeDate)}</Text>
-                              <Text style={styles.hint}>Customers booking this date will see ONLY the enabled shifts below.</Text>
+                              <Text style={styles.overrideTitle}>{prettyDate(activeDate)} is marked OFF</Text>
+                              <Text style={styles.hint}>Customers cannot book this day. Long-press the date again, or tap the button, to re-enable.</Text>
+                            </View>
+                          </View>
+                          <TouchableOpacity
+                            testID="edit-profile-reopen-day"
+                            onPress={() => toggleDayOff(activeDate)}
+                            style={styles.reopenBtn}
+                          >
+                            <Ionicons name="power" size={14} color="#fff" />
+                            <Text style={styles.reopenBtnText}>Re-open this day</Text>
+                          </TouchableOpacity>
+                        </View>
+                      ) : activeDate && activeShifts ? (
+                        <View style={styles.overrideBox} testID="edit-profile-override-panel">
+                          <View style={styles.overrideHead}>
+                            <View style={{ flex: 1 }}>
+                              <Text style={styles.overrideTitle}>Shifts for {prettyDate(activeDate)}</Text>
+                              <Text style={styles.hint}>Toggle the four shifts on/off and fine-tune times.</Text>
                             </View>
                             <TouchableOpacity
                               testID="edit-profile-override-reset"
@@ -478,7 +523,7 @@ export default function EditProfile() {
                               style={styles.resetBtn}
                             >
                               <Ionicons name="refresh" size={14} color={COLORS.primary} />
-                              <Text style={styles.resetBtnText}>Reset to default</Text>
+                              <Text style={styles.resetBtnText}>Reset</Text>
                             </TouchableOpacity>
                           </View>
 
@@ -526,11 +571,35 @@ export default function EditProfile() {
                               ) : null}
                             </View>
                           ))}
+
+                          {activeSlots.length > 0 ? (
+                            <View style={{ marginTop: SPACING.sm }} testID="edit-profile-slot-grid">
+                              <Text style={styles.miniLabel}>SLOT-LEVEL CONTROL · TAP TO BLOCK</Text>
+                              <Text style={styles.hint}>Red slots are hidden from customers. Great for lunch breaks or one-off appointments.</Text>
+                              <View style={styles.slotGrid}>
+                                {activeSlots.map((s) => {
+                                  const blocked = activeBlockedSet.has(s.time);
+                                  return (
+                                    <TouchableOpacity
+                                      key={s.time}
+                                      testID={`edit-profile-slot-${s.time}`}
+                                      onPress={() => toggleSlotBlock(s.time)}
+                                      style={[styles.slotCell, blocked && styles.slotCellBlocked]}
+                                    >
+                                      <Text style={[styles.slotCellText, blocked && { color: '#fff' }]}>{to12h(s.time)}</Text>
+                                    </TouchableOpacity>
+                                  );
+                                })}
+                              </View>
+                            </View>
+                          ) : (
+                            <Text style={[styles.hint, { marginTop: SPACING.sm }]}>Enable at least one shift above to see bookable slots.</Text>
+                          )}
                         </View>
                       ) : (
                         <View style={styles.overrideEmpty}>
                           <Ionicons name="calendar-outline" size={20} color={COLORS.textMuted} />
-                          <Text style={styles.overrideEmptyText}>Tap any date above to customise its shifts.</Text>
+                          <Text style={styles.overrideEmptyText}>Tap any date above to configure its shifts · Long-press to mark it OFF.</Text>
                         </View>
                       )}
                     </>
@@ -681,6 +750,7 @@ const styles = StyleSheet.create({
   },
   dateChipActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
   dateChipOverride: { borderColor: COLORS.primary, borderWidth: 1.5 },
+  dateChipOff: { backgroundColor: COLORS.statusDelayed, borderColor: COLORS.statusDelayed },
   dateChipDow: { fontSize: 10, letterSpacing: 1, color: COLORS.textMuted, fontWeight: '700' },
   dateChipDay: { fontSize: 20, fontWeight: '800', color: COLORS.primary, marginTop: 2 },
   dateChipMonth: { fontSize: 10, color: COLORS.textMuted, marginTop: 2, letterSpacing: 1, fontWeight: '700' },
@@ -714,4 +784,24 @@ const styles = StyleSheet.create({
     marginTop: SPACING.sm,
   },
   overrideEmptyText: { fontSize: 12, color: COLORS.textMuted, flex: 1 },
+  // Slot-level block grid
+  slotGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
+  slotCell: {
+    paddingHorizontal: 12, paddingVertical: 8,
+    borderRadius: RADIUS.pill,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1, borderColor: COLORS.border,
+    minWidth: 82, alignItems: 'center',
+  },
+  slotCellBlocked: { backgroundColor: COLORS.statusDelayed, borderColor: COLORS.statusDelayed },
+  slotCellText: { fontSize: 12, color: COLORS.textMain, fontWeight: '600' },
+  reopenBtn: {
+    marginTop: SPACING.sm,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
+    paddingHorizontal: 14, paddingVertical: 10,
+    backgroundColor: COLORS.primary,
+    borderRadius: RADIUS.pill,
+    alignSelf: 'flex-start',
+  },
+  reopenBtnText: { color: '#fff', fontSize: 12, fontWeight: '700', letterSpacing: 0.5 },
 });

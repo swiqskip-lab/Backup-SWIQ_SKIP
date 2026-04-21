@@ -46,8 +46,8 @@ export default function StaffDashboard() {
   const [rescheduleTime, setRescheduleTime] = useState<string>('');
   const [rescheduleSlots, setRescheduleSlots] = useState<any[]>([]);
   const [rescheduleSlotsLoading, setRescheduleSlotsLoading] = useState(false);
-  const [slotEditorDate, setSlotEditorDate] = useState<string | null>(null);
-  const [slotEditorSlots, setSlotEditorSlots] = useState<any[]>([]);
+  const [slotEditorDate] = useState<string | null>(null);
+  const [slotEditorSlots] = useState<any[]>([]);
   const [stats, setStats] = useState<any>(null);
   const [bookingFilter, setBookingFilter] = useState<string>('all');
   const wsRef = useRef<WebSocket | null>(null);
@@ -165,49 +165,16 @@ export default function StaffDashboard() {
     }
   };
 
-  const toggleDateUnavailable = async (iso: string) => {
-    if (!selected || !service) return;
-    const current = service.unavailable_dates || [];
-    const next = current.includes(iso) ? current.filter((d: string) => d !== iso) : [...current, iso];
-    try {
-      const updated = await apiRequest(`/services/${selected}/availability`, {
-        method: 'POST',
-        body: JSON.stringify({ unavailable_dates: next }),
-      }, token);
-      setServices((prev) => prev.map((s) => s.service_id === selected ? updated : s));
-    } catch (e: any) {
-      Alert.alert('Error', e.message);
-    }
+  const toggleDateUnavailable = async (_iso: string) => {
+    // deprecated — moved to Edit Profile › Date-specific Availability
   };
 
-  const openSlotEditor = async (iso: string) => {
-    if (!selected) return;
-    setSlotEditorDate(iso);
-    try {
-      const r = await apiRequest(`/services/${selected}/slots?date=${iso}`, { method: 'GET' }, token);
-      setSlotEditorSlots(r.slots || []);
-    } catch {
-      setSlotEditorSlots([]);
-    }
+  const openSlotEditor = async (_iso: string) => {
+    // deprecated — moved to Edit Profile › Date-specific Availability
   };
 
-  const toggleSlotBlocked = async (time: string) => {
-    if (!selected || !service || !slotEditorDate) return;
-    const current = service.unavailable_slots || {};
-    const forDate = new Set((current[slotEditorDate] || []) as string[]);
-    if (forDate.has(time)) forDate.delete(time); else forDate.add(time);
-    const next = { ...current, [slotEditorDate]: Array.from(forDate) };
-    try {
-      const updated = await apiRequest(`/services/${selected}/availability`, {
-        method: 'POST',
-        body: JSON.stringify({ unavailable_slots: next }),
-      }, token);
-      setServices((prev) => prev.map((s) => s.service_id === selected ? updated : s));
-      // Refresh slot grid locally
-      setSlotEditorSlots((prev) => prev.map((s) => s.time === time ? { ...s, blocked: !s.blocked, available: s.blocked } : s));
-    } catch (e: any) {
-      Alert.alert('Error', e.message);
-    }
+  const toggleSlotBlocked = async (_time: string) => {
+    // deprecated — moved to Edit Profile › Date-specific Availability
   };
 
   const loadBookings = useCallback(async () => {
@@ -559,33 +526,6 @@ export default function StaffDashboard() {
           ))
         )}
 
-        <Text style={styles.sectionTitle}>AVAILABILITY · NEXT 30 DAYS</Text>
-        <Text style={styles.availHint}>Tap a date for slot-level control · Long-press to mark the whole day off.</Text>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-          {Array.from({ length: 30 }).map((_, i) => {
-            const d = new Date();
-            d.setDate(d.getDate() + i);
-            const iso = d.toISOString().slice(0, 10);
-            const off = (service?.unavailable_dates || []).includes(iso);
-            const hasPartial = Boolean(((service?.unavailable_slots || {})[iso] || []).length);
-            return (
-              <TouchableOpacity
-                key={iso}
-                testID={`staff-avail-${iso}`}
-                onPress={() => openSlotEditor(iso)}
-                onLongPress={() => toggleDateUnavailable(iso)}
-                style={[styles.availCell, off && styles.availCellOff]}
-              >
-                <Text style={[styles.availDow, off && { color: '#fff' }]}>
-                  {d.toLocaleDateString('en', { weekday: 'short' }).toUpperCase()}
-                </Text>
-                <Text style={[styles.availNum, off && { color: '#fff' }]}>{d.getDate()}</Text>
-                {hasPartial && !off ? <View style={styles.partialDot} /> : null}
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
-
         <View style={styles.waitingHeader}>
           <Text style={styles.sectionTitle}>
             WAITING ({waiting.length})
@@ -877,42 +817,8 @@ export default function StaffDashboard() {
         </KeyboardAvoidingView>
       </Modal>
 
-      {/* Slot-level availability editor */}
-      <Modal visible={!!slotEditorDate} animationType="slide" transparent onRequestClose={() => setSlotEditorDate(null)}>
-        <View style={styles.modalRoot}>
-          <TouchableOpacity style={styles.modalBackdrop} activeOpacity={1} onPress={() => setSlotEditorDate(null)} />
-          <View style={[styles.modalCard, { maxHeight: '80%' }]}>
-            <View style={styles.modalHandle} />
-            <Text style={styles.modalTitle}>Slots · {prettyDate(slotEditorDate)}</Text>
-            <Text style={styles.modalSub}>Tap a slot to block/unblock it for customers.</Text>
-            <ScrollView>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                {slotEditorSlots.map((s) => (
-                  <TouchableOpacity
-                    key={s.time}
-                    testID={`staff-slot-toggle-${s.time}`}
-                    style={[
-                      styles.slotEditCell,
-                      s.blocked && { backgroundColor: COLORS.statusDelayed, borderColor: COLORS.statusDelayed },
-                      s.booked > 0 && !s.blocked && { backgroundColor: COLORS.statusPausedBg },
-                    ]}
-                    onPress={() => toggleSlotBlocked(s.time)}
-                  >
-                    <Text style={[styles.slotEditTime, s.blocked && { color: '#fff' }]}>{to12h(s.time)}</Text>
-                    {s.booked > 0 ? <Text style={styles.slotEditBooked}>{s.booked}/{s.capacity}</Text> : null}
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </ScrollView>
-            <TouchableOpacity
-              style={[styles.modalConfirm, { marginTop: SPACING.md }]}
-              onPress={() => setSlotEditorDate(null)}
-            >
-              <Text style={styles.modalConfirmText}>Done</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
+      {/* Slot-level availability & day-off controls moved to Edit Profile ›
+          Date-specific Availability section. */}
     </SafeAreaView>
   );
 }

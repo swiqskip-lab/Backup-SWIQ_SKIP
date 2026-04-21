@@ -312,27 +312,46 @@ export default function ServiceDetail() {
               })}
             </ScrollView>
 
-            {selectedDate && slots.length > 0 ? (
-              <View style={styles.slotsGrid}>
-                {slots.map((s: any) => {
-                  const active = selectedSlot === s.time;
-                  return (
-                    <TouchableOpacity
-                      key={s.time}
-                      testID={`slot-${s.time}`}
-                      disabled={!s.available}
-                      onPress={() => setSelectedSlot(s.time)}
-                      style={[styles.slotCell, active && styles.slotCellActive, !s.available && styles.slotCellDisabled]}
-                    >
-                      <Text style={[styles.slotTime, active && { color: '#fff' }, !s.available && { color: COLORS.textMuted }]}>
-                        {to12h(s.time)}
-                      </Text>
-                      {!s.available ? <Text style={styles.slotBooked}>Booked</Text> : null}
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            ) : null}
+            {selectedDate && slots.length > 0 ? (() => {
+              // Group slots by shift label (falls back to 'All slots' when no shift assigned)
+              const grouped: Record<string, any[]> = {};
+              slots.forEach((s: any) => {
+                const key = s.shift || 'All slots';
+                if (!grouped[key]) grouped[key] = [];
+                grouped[key].push(s);
+              });
+              const entries = Object.entries(grouped);
+              return (
+                <View style={{ gap: SPACING.sm }}>
+                  {entries.map(([label, list]) => (
+                    <View key={label}>
+                      {entries.length > 1 ? (
+                        <Text style={styles.shiftHeading}>{label.toUpperCase()} · {list.length} slots</Text>
+                      ) : null}
+                      <View style={styles.slotsGrid}>
+                        {list.map((s: any) => {
+                          const active = selectedSlot === s.time;
+                          return (
+                            <TouchableOpacity
+                              key={s.time}
+                              testID={`slot-${s.time}`}
+                              disabled={!s.available}
+                              onPress={() => setSelectedSlot(s.time)}
+                              style={[styles.slotCell, active && styles.slotCellActive, !s.available && styles.slotCellDisabled]}
+                            >
+                              <Text style={[styles.slotTime, active && { color: '#fff' }, !s.available && { color: COLORS.textMuted }]}>
+                                {to12h(s.time)}
+                              </Text>
+                              {!s.available ? <Text style={styles.slotBooked}>Booked</Text> : null}
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  ))}
+                </View>
+              );
+            })() : null}
 
             {selectedDate && slots.length === 0 && !slotsLoading ? (
               <Text style={styles.slotEmpty}>Provider is unavailable on this date.</Text>
@@ -464,6 +483,7 @@ const styles = StyleSheet.create({
   dateNum: { fontSize: 20, fontWeight: '700', color: COLORS.primary, marginTop: 2 },
   dateMon: { fontSize: 10, color: COLORS.textMuted, marginTop: 2 },
   slotsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: SPACING.sm },
+  shiftHeading: { fontSize: 11, fontWeight: '800', color: COLORS.accent, letterSpacing: 2, marginTop: SPACING.sm, marginBottom: 4 },
   slotCell: {
     paddingHorizontal: 12, paddingVertical: 8,
     borderRadius: RADIUS.pill, borderWidth: 1, borderColor: COLORS.border,

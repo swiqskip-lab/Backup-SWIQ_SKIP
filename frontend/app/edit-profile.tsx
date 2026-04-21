@@ -146,6 +146,7 @@ export default function EditProfile() {
             working_hours_start: svc.working_hours_start || '09:00',
             working_hours_end: svc.working_hours_end || '18:00',
             slot_minutes: svc.slot_minutes || 15,
+            shifts: svc.shifts || [],
           }),
         }, token);
       }
@@ -288,8 +289,53 @@ export default function EditProfile() {
                 <Text style={styles.label}>GOOGLE MAPS URL</Text>
                 <TextInput testID="edit-profile-map" value={svc.map_url || ''} onChangeText={(t) => updateSvc({ map_url: t })} style={styles.input} placeholder="https://maps.google.com/?q=Your+Address" placeholderTextColor={COLORS.textMuted} autoCapitalize="none" />
 
-                <Text style={styles.label}>WORKING HOURS (DAILY ROUTINE)</Text>
-                <Text style={styles.hint}>Customers will only see slots between these times. Update "Unavailable dates" on the Staff Dashboard for one-off days off.</Text>
+                <Text style={styles.label}>DAILY SHIFTS</Text>
+                <Text style={styles.hint}>Define up to 4 shifts per day (e.g. Morning, Afternoon, Evening, Night). Customers will only see time slots inside enabled shifts. Leave all shifts OFF to fall back to the single "Working hours" window below.</Text>
+                {(() => {
+                  const defaults = [
+                    { label: 'Morning', start: '09:00', end: '12:00' },
+                    { label: 'Afternoon', start: '14:00', end: '17:00' },
+                    { label: 'Evening', start: '18:00', end: '20:00' },
+                    { label: 'Night', start: '21:00', end: '23:00' },
+                  ];
+                  const current = (svc.shifts && svc.shifts.length) ? svc.shifts : defaults.map((d) => ({ ...d, enabled: false }));
+                  // Pad to 4 entries
+                  while (current.length < 4) current.push({ ...defaults[current.length], enabled: false });
+                  const updateShift = (i: number, patch: any) => {
+                    const next = [...current];
+                    next[i] = { ...next[i], ...patch };
+                    updateSvc({ shifts: next });
+                  };
+                  return current.slice(0, 4).map((sh: any, i: number) => (
+                    <View key={i} style={styles.shiftCard} testID={`edit-profile-shift-${i}`}>
+                      <View style={styles.shiftHead}>
+                        <View style={styles.shiftLabelWrap}>
+                          <Text style={styles.shiftTitle}>{sh.label || defaults[i].label}</Text>
+                          <Text style={styles.shiftSub}>{sh.enabled ? 'Enabled' : 'Off'}</Text>
+                        </View>
+                        <TouchableOpacity
+                          testID={`edit-profile-shift-${i}-toggle`}
+                          onPress={() => updateShift(i, { enabled: !sh.enabled })}
+                          style={[styles.toggleBtn, sh.enabled && styles.toggleBtnOn]}
+                        >
+                          <View style={[styles.toggleDot, sh.enabled && styles.toggleDotOn]} />
+                        </TouchableOpacity>
+                      </View>
+                      {sh.enabled ? (
+                        <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                          <View style={{ flex: 1 }}>
+                            <TimePickerField label="START" value={sh.start || defaults[i].start} onChange={(t) => updateShift(i, { start: t })} testID={`edit-profile-shift-${i}-start`} />
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <TimePickerField label="END" value={sh.end || defaults[i].end} onChange={(t) => updateShift(i, { end: t })} testID={`edit-profile-shift-${i}-end`} />
+                          </View>
+                        </View>
+                      ) : null}
+                    </View>
+                  ));
+                })()}
+
+                <Text style={styles.label}>FALLBACK WORKING HOURS (if no shifts)</Text>
                 <View style={{ flexDirection: 'row', gap: 8, marginTop: 4, alignItems: 'flex-end' }}>
                   <View style={{ flex: 1 }}>
                     <TimePickerField
@@ -373,6 +419,22 @@ const styles = StyleSheet.create({
   section: { fontSize: 11, letterSpacing: 2, color: COLORS.textMuted, fontWeight: '800', marginTop: SPACING.lg, marginBottom: SPACING.sm },
   hint: { fontSize: 11, color: COLORS.textMuted, fontStyle: 'italic' },
   miniLabel: { fontSize: 9, letterSpacing: 1, color: COLORS.textMuted, fontWeight: '700', marginTop: 4 },
+  shiftCard: {
+    padding: 12, borderRadius: RADIUS.input,
+    backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border, marginBottom: 8,
+  },
+  shiftHead: { flexDirection: 'row', alignItems: 'center' },
+  shiftLabelWrap: { flex: 1 },
+  shiftTitle: { fontSize: 14, fontWeight: '700', color: COLORS.primary },
+  shiftSub: { fontSize: 10, color: COLORS.textMuted, marginTop: 2, letterSpacing: 1, fontWeight: '700' },
+  toggleBtn: {
+    width: 42, height: 24, borderRadius: 12,
+    backgroundColor: COLORS.surfaceMuted, borderWidth: 1, borderColor: COLORS.border,
+    padding: 2, justifyContent: 'center',
+  },
+  toggleBtnOn: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
+  toggleDot: { width: 18, height: 18, borderRadius: 9, backgroundColor: '#fff', alignSelf: 'flex-start' },
+  toggleDotOn: { alignSelf: 'flex-end' },
   avatarWrap: { alignSelf: 'center', marginVertical: SPACING.md, position: 'relative' },
   avatar: { width: 110, height: 110, borderRadius: 55 },
   avatarPlaceholder: { width: 110, height: 110, borderRadius: 55, backgroundColor: COLORS.surfaceMuted, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: COLORS.border, borderStyle: 'dashed' },

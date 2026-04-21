@@ -153,6 +153,50 @@ backend:
                  delete pharmacy->200
             9 /admin/appointments enriched with service_name and user_email (56 records)
 
+  - task: "4-shift slots + availability (shifts array, per-shift slot generation, labels)"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: |
+          Full 4-shift feature verified end-to-end via /app/backend_test.py against the public preview URL.
+          25/25 checks PASSED. Covered every scenario in the review request.
+
+          CASE 1 — Backward compatibility (shifts=[]):
+            GET /slots returned available=true, 16 slots non-empty, shifts length=1 with label 'Default'
+            (09:00-13:00 from working_hours_start/end — service was edited down earlier, but still a single
+            default shift as required). Every slot carries the required keys
+            {time, available, blocked, booked, capacity, shift} and shift == 'Default'.
+
+          CASE 2 — POST /availability with 4 shifts (Morning/Afternoon/Evening(disabled)/Night, slot_minutes=30)
+            returned 200 and the Service document was updated.
+
+          CASE 3 — GET /slots with 4 shifts:
+            - response.shifts length == 3 with labels ['Morning','Afternoon','Night'] (Evening correctly dropped).
+            - Exactly 12 slots returned:
+              ['09:00','09:30','10:00','10:30','14:00','14:30','15:00','15:30','21:00','21:30','22:00','22:30']
+            - No 11:00 / 16:00 / 23:00 (end exclusive because cur+step > end).
+            - No 18:00/18:30/19:00/19:30 (Evening disabled).
+            - Every slot.shift label correctly maps to Morning/Afternoon/Night based on its time window.
+
+          CASE 4 — POST /availability with a bad window (start=10:00, end=09:00, enabled=true):
+            200 accepted. GET /slots -> shifts length 0, available=false,
+            reason == 'No shifts configured for this date'. Validated by _shifts_for_date which drops shifts
+            where end <= start.
+
+          CASE 5 — POST /availability with single {label:'Full day', 09:00-17:00, enabled:true}, slot_minutes=15:
+            200. Slots include 10:00 and every slot.shift == 'Full day'. As demo@queuelive.com, POST /appointments
+            with scheduled_date=<future>, scheduled_time='10:00' -> 200 with scheduled_date/time preserved.
+            Test cancelled the appointment via /cancel (200). Final GET /services/svc_demo_clinic confirms the
+            service is left with the 'Full day' 09:00-17:00 / slot_minutes=15 configuration, as required.
+
+          No backend code was modified.
+
   - task: "walk-in + reschedule endpoints (regression)"
     implemented: true
     working: true
@@ -311,6 +355,25 @@ test_plan:
   test_priority: "high_first"
 
 agent_communication:
+  - agent: "testing"
+    message: |
+      4-shift feature verified end-to-end via /app/backend_test.py (25/25 PASS) against the public preview URL.
+
+      Cases covered exactly per review request:
+        1) Backward compat (shifts=[]): GET /slots -> available=true, non-empty slots, shifts.length==1
+           "Default", every slot has {time,available,blocked,booked,capacity,shift="Default"}.
+        2) POST /availability with 4 shifts (Morning/Afternoon/Evening(disabled)/Night, slot_minutes=30) -> 200.
+        3) GET /slots -> shifts.length==3 (Morning/Afternoon/Night), 12 slots total exactly
+           [09:00,09:30,10:00,10:30, 14:00,14:30,15:00,15:30, 21:00,21:30,22:00,22:30],
+           no 11:00/16:00/23:00 (end-exclusive), no 18:00/18:30/19:00/19:30 (Evening disabled).
+           Each slot.shift label matches its window (Morning/Afternoon/Night).
+        4) POST bad window (10:00->09:00) -> 200. GET /slots -> shifts.length==0, available=false,
+           reason="No shifts configured for this date".
+        5) POST Full day 09:00-17:00 slot_minutes=15 -> 200. Customer POST /appointments at 10:00 -> 200,
+           scheduled_date/time preserved. Appointment cleaned up (DELETE 200).
+
+      Final service state restored to: shifts=[{label:"Full day", start:"09:00", end:"17:00", enabled:true}],
+      slot_minutes=15, as required. No backend code changes were made by the testing agent.
   - agent: "testing"
     message: |
       Admin analytics endpoints verified (review request, 2026-04-21):

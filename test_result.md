@@ -244,6 +244,23 @@ frontend:
           walk-in slots, reschedule slots, slot editor, customer booking slots, /queue tab, /appointments tab,
           reschedule and booking success alerts.
 
+  - agent: "main"
+    message: |
+      Added 4-shift daily availability system (morning / afternoon / evening / night).
+      Backend (Service model + slot engine):
+        - New fields: shifts[] (label, start, end, enabled), date_shift_overrides (per-date)
+        - /services/{id}/slots now iterates every enabled shift, generates slots in each window,
+          tags each slot with its `shift` label, and returns `shifts[]` metadata for grouping.
+        - Fully backward compatible: empty shifts[] falls back to working_hours_start/end.
+        - Validated with 25/25 tests (backward compat, 4-shift config, bad-window handling,
+          customer booking flow still works).
+      Frontend:
+        - Edit Profile replaces single Start/End with 4 shift cards (toggle + TimePicker each).
+          Labels: Morning / Afternoon / Evening / Night. Fallback single-window block kept.
+        - Customer booking page (service/[id].tsx) groups slots under shift headings
+          (MORNING · AFTERNOON · EVENING · NIGHT) with slot counts, for easy reading.
+        - Staff walk-in & reschedule modals inherit the same slot response so they also
+          respect shifts automatically.
   - task: "Reschedule modal: date chips + slot grid (no manual text inputs)"
     implemented: true
     working: "NA"

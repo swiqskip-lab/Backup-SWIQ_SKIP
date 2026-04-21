@@ -1,260 +1,191 @@
 """
-Backend test for the new 4-shift feature on /api/services/{id}/slots and /api/services/{id}/availability.
-
-Scenarios:
-1) Backward compatibility (no shifts configured -> one "Default" shift).
-2) Configure 4 shifts (1 disabled) as staff.
-3) Slots respect shifts.
-4) Invalid/disabled-looking shift windows -> no shifts.
-5) Restore single "Full day" shift and confirm customer can book; cleanup.
+Backend test for:
+1) staff_role + assistant restriction on POST /services/{id}/availability
+2) Per-shift slot_minutes generation in GET /services/{id}/slots
 """
+import requests
 import sys
 from datetime import datetime, timedelta, timezone
 
-import requests
-from dotenv import dotenv_values
+BASE = "https://wait-status-live.preview.emergentagent.com/api"
 
-env = dotenv_values("/app/frontend/.env")
-BASE = (env.get("EXPO_PUBLIC_BACKEND_URL") or env.get("REACT_APP_BACKEND_URL") or "").rstrip("/")
-if not BASE:
-    print("FATAL: no EXPO_PUBLIC_BACKEND_URL / REACT_APP_BACKEND_URL in /app/frontend/.env")
-    sys.exit(1)
-API = f"{BASE}/api"
-
-STAFF_EMAIL = "doctor@queuelive.com"
-STAFF_PW = "doctor123"
-CUSTOMER_EMAIL = "demo@queuelive.com"
-CUSTOMER_PW = "demo123"
+ADMIN = {"email": "admin@queuelive.com", "password": "admin123"}
+OWNER = {"email": "doctor@queuelive.com", "password": "doctor123"}
+CUSTOMER = {"email": "demo@queuelive.com", "password": "demo123"}
 SERVICE_ID = "svc_demo_clinic"
 
 results = []
 
+def log(tag, ok, msg=""):
+    mark = "PASS" if ok else "FAIL"
+    results.append((tag, ok, msg))
+    print(f"[{mark}] {tag} {msg}")
 
-def record(name, ok, detail=""):
-    results.append((name, ok, detail))
-    icon = "PASS" if ok else "FAIL"
-    print(f"[{icon}] {name}" + (f" -> {detail}" if detail else ""))
-
-
-def login(email, pw):
-    r = requests.post(f"{API}/auth/login", json={"email": email, "password": pw}, timeout=30)
-    r.raise_for_status()
+def login(creds):
+    r = requests.post(f"{BASE}/auth/login", json=creds, timeout=30)
+    assert r.status_code == 200, f"login failed {creds['email']}: {r.status_code} {r.text}"
     return r.json()["access_token"]
-
 
 def auth(tok):
     return {"Authorization": f"Bearer {tok}"}
 
-
-def pick_future_date():
-    r = requests.get(f"{API}/services/{SERVICE_ID}", timeout=30)
-    r.raise_for_status()
-    unavail = set(r.json().get("unavailable_dates", []))
-    base = datetime.now(timezone.utc).date()
-    for i in range(2, 40):
-        d = (base + timedelta(days=i)).isoformat()
-        if d not in unavail:
-            return d
-    raise RuntimeError("No free future date in next 40 days")
-
-
-def get_svc_raw():
-    r = requests.get(f"{API}/services/{SERVICE_ID}", timeout=30)
-    r.raise_for_status()
-    return r.json()
-
-
-def set_availability(staff_tok, body):
-    return requests.post(
-        f"{API}/services/{SERVICE_ID}/availability",
-        headers=auth(staff_tok),
-        json=body,
-        timeout=30,
-    )
-
-
-def get_slots(date):
-    r = requests.get(f"{API}/services/{SERVICE_ID}/slots", params={"date": date}, timeout=30)
-    r.raise_for_status()
-    return r.json()
-
-
 def main():
-    print(f"API base: {API}")
-    staff_tok = login(STAFF_EMAIL, STAFF_PW)
-    customer_tok = login(CUSTOMER_EMAIL, CUSTOMER_PW)
-    print("Logged in staff + customer.")
+    admin_tok = login(ADMIN)
+    owner_tok = login(OWNER)
+    cust_tok = login(CUSTOMER)
 
-    original = get_svc_raw()
-    print(f"Original shifts = {original.get('shifts')}")
-    print(f"Original slot_minutes = {original.get('slot_minutes')}")
+    # Pre-cleanup nurse if a previous run left it
+    r = requests.get(f"{BASE}/admin/users", params={"q": "nurse@queuelive.com"},
+                     headers=auth(admin_tok), timeout=30)
+    if r.status_code == 200:
+        for u in r.json():
+            if u.get("email") == "nurse@queuelive.com":
+                requests.delete(f"{BASE}/admin/users/{u['user_id']}",
+                                headers=auth(admin_tok), timeout=30)
 
-    date = pick_future_date()
-    print(f"Using future date: {date}")
-
-    # ================= CASE 1 — Backward compatibility =================
-    print("\n--- Case 1: Backward compatibility (no shifts) ---")
-    r = set_availability(staff_tok, {"shifts": []})
-    record("1.pre: clear shifts 200", r.status_code == 200, f"status={r.status_code}")
-
-    slots_resp = get_slots(date)
-    record("1.a response.available == True", slots_resp.get("available") is True,
-           f"got {slots_resp.get('available')}")
-    record("1.b response.slots non-empty", bool(slots_resp.get("slots")),
-           f"len={len(slots_resp.get('slots') or [])}")
-    shifts1 = slots_resp.get("shifts") or []
-    record("1.c shifts length == 1", len(shifts1) == 1,
-           f"len={len(shifts1)} value={shifts1}")
-
-    required = {"time", "available", "blocked", "booked", "capacity", "shift"}
-    first = (slots_resp.get("slots") or [{}])[0]
-    missing = required - set(first.keys())
-    record("1.d slot has required keys", not missing,
-           f"first={first} missing={missing}")
-
-    default_label_ok = all(s.get("shift") == "Default" for s in slots_resp.get("slots", []))
-    record("1.e every slot.shift == 'Default'", default_label_ok,
-           f"sample={[s.get('shift') for s in slots_resp.get('slots', [])[:3]]}")
-
-    # ================= CASE 2 — Configure 4 shifts =================
-    print("\n--- Case 2: Configure 4 shifts ---")
-    body2 = {
-        "shifts": [
-            {"label": "Morning", "start": "09:00", "end": "11:00", "enabled": True},
-            {"label": "Afternoon", "start": "14:00", "end": "16:00", "enabled": True},
-            {"label": "Evening", "start": "18:00", "end": "20:00", "enabled": False},
-            {"label": "Night", "start": "21:00", "end": "23:00", "enabled": True},
-        ],
-        "slot_minutes": 30,
+    # (1a) Admin creates assistant nurse
+    body = {
+        "email": "nurse@queuelive.com",
+        "password": "nurse123",
+        "name": "Nurse Test",
+        "role": "staff",
+        "service_id": SERVICE_ID,
+        "staff_role": "assistant",
     }
-    r = set_availability(staff_tok, body2)
-    record("2 POST /availability returns 200", r.status_code == 200,
-           f"status={r.status_code} body={r.text[:300]}")
+    r = requests.post(f"{BASE}/admin/users", json=body, headers=auth(admin_tok), timeout=30)
+    ok = r.status_code == 200
+    log("1a admin creates assistant nurse", ok, f"status={r.status_code} body={r.text[:200]}")
+    if not ok:
+        return
+    nurse_doc = r.json()
+    nurse_id = nurse_doc["user_id"]
+    log("1a nurse doc has staff_role=assistant + service_id linked",
+        nurse_doc.get("staff_role") == "assistant"
+        and nurse_doc.get("role") == "staff"
+        and nurse_doc.get("service_id") == SERVICE_ID,
+        f"doc={nurse_doc}")
 
-    # ================= CASE 3 — Slots respect shifts =================
-    print("\n--- Case 3: Slots respect shifts ---")
-    slots_resp = get_slots(date)
-    shifts3 = slots_resp.get("shifts") or []
-    record("3.a shifts length == 3 (only enabled)", len(shifts3) == 3,
-           f"len={len(shifts3)} labels={[s.get('label') for s in shifts3]}")
+    # (1b) Login as nurse
+    try:
+        nurse_tok = login({"email": "nurse@queuelive.com", "password": "nurse123"})
+        log("1b nurse login succeeds", True)
+    except Exception as e:
+        log("1b nurse login succeeds", False, str(e))
+        requests.delete(f"{BASE}/admin/users/{nurse_id}", headers=auth(admin_tok), timeout=30)
+        return
 
-    slot_list = slots_resp.get("slots") or []
-    times = [s["time"] for s in slot_list]
-    exp_morning = ["09:00", "09:30", "10:00", "10:30"]
-    exp_afternoon = ["14:00", "14:30", "15:00", "15:30"]
-    exp_night = ["21:00", "21:30", "22:00", "22:30"]
-    exp_all = exp_morning + exp_afternoon + exp_night
+    # (1c) assistant nurse tries to PATCH availability -> 403 owner-only
+    r = requests.post(f"{BASE}/services/{SERVICE_ID}/availability",
+                      json={"name": "Hack"}, headers=auth(nurse_tok), timeout=30)
+    detail = ""
+    try:
+        detail = r.json().get("detail", "")
+    except Exception:
+        detail = r.text
+    log("1c assistant blocked 403 w/ owner-only message",
+        r.status_code == 403 and "owner" in detail.lower(),
+        f"status={r.status_code} detail={detail!r}")
 
-    record("3.b exactly 12 slots", len(slot_list) == 12, f"got {len(slot_list)}: {times}")
-    record("3.c slot times match expected", times == exp_all,
-           f"got={times} expected={exp_all}")
-    evening_leak = any(t in ("18:00", "18:30", "19:00", "19:30") for t in times)
-    record("3.d no evening slots", not evening_leak, f"times={times}")
-    record("3.e no 11:00 slot (end exclusive)", "11:00" not in times)
-    record("3.e2 no 16:00/23:00 (end exclusive)",
-           "16:00" not in times and "23:00" not in times)
+    # (1d) owner PATCH with name
+    r = requests.post(f"{BASE}/services/{SERVICE_ID}/availability",
+                      json={"name": "Dr. Smith Clinic"}, headers=auth(owner_tok), timeout=30)
+    log("1d owner PATCH name returns 200", r.status_code == 200,
+        f"status={r.status_code}")
 
-    label_map = {}
-    for t in exp_morning:
-        label_map[t] = "Morning"
-    for t in exp_afternoon:
-        label_map[t] = "Afternoon"
-    for t in exp_night:
-        label_map[t] = "Night"
-    bad_labels = [(s["time"], s.get("shift")) for s in slot_list
-                  if s.get("shift") != label_map.get(s["time"])]
-    record("3.f each slot.shift matches Morning/Afternoon/Night",
-           not bad_labels, f"mismatches={bad_labels}")
+    # (1e) admin PATCH nurse staff_role=owner
+    r = requests.patch(f"{BASE}/admin/users/{nurse_id}",
+                       json={"staff_role": "owner"}, headers=auth(admin_tok), timeout=30)
+    promoted_ok = r.status_code == 200 and r.json().get("staff_role") == "owner"
+    log("1e admin promotes nurse to owner (200)", promoted_ok,
+        f"status={r.status_code} body={r.text[:200]}")
 
-    # ================= CASE 4 — Bad window =================
-    print("\n--- Case 4: Bad shift window (end < start) ---")
-    body4 = {"shifts": [{"label": "Bad", "start": "10:00", "end": "09:00", "enabled": True}]}
-    r = set_availability(staff_tok, body4)
-    record("4.pre POST /availability 200", r.status_code == 200,
-           f"status={r.status_code} body={r.text[:300]}")
+    # nurse token still valid (JWT just encodes sub, server re-reads DB user on each req)
+    r = requests.post(f"{BASE}/services/{SERVICE_ID}/availability",
+                      json={"name": "Nurse Edit"}, headers=auth(nurse_tok), timeout=30)
+    log("1e promoted nurse can now PATCH availability (200)",
+        r.status_code == 200, f"status={r.status_code} body={r.text[:200]}")
 
-    slots_resp = get_slots(date)
-    shifts4 = slots_resp.get("shifts") or []
-    record("4.a shifts length == 0", len(shifts4) == 0, f"shifts={shifts4}")
-    record("4.b available == False", slots_resp.get("available") is False,
-           f"available={slots_resp.get('available')}")
-    record("4.c reason == 'No shifts configured for this date'",
-           slots_resp.get("reason") == "No shifts configured for this date",
-           f"reason={slots_resp.get('reason')}")
+    # (1f) admin deletes nurse
+    r = requests.delete(f"{BASE}/admin/users/{nurse_id}", headers=auth(admin_tok), timeout=30)
+    log("1f admin deletes nurse (200)", r.status_code == 200,
+        f"status={r.status_code}")
 
-    # ================= CASE 5 — Full day + customer books 10:00 =================
-    print("\n--- Case 5: Restore Full day + customer booking ---")
-    body5 = {
+    # ===== 2. Per-shift slot_minutes =====
+    payload = {
+        "shifts": [
+            {"label": "Morning", "start": "09:00", "end": "10:00", "enabled": True, "slot_minutes": 15},
+            {"label": "Afternoon", "start": "14:00", "end": "15:00", "enabled": True, "slot_minutes": 30},
+        ],
+        "slot_minutes": 60,
+    }
+    r = requests.post(f"{BASE}/services/{SERVICE_ID}/availability",
+                      json=payload, headers=auth(owner_tok), timeout=30)
+    log("2 POST per-shift availability 200",
+        r.status_code == 200, f"status={r.status_code} body={r.text[:200]}")
+
+    svc = r.json() if r.status_code == 200 else requests.get(
+        f"{BASE}/services/{SERVICE_ID}", timeout=30).json()
+    unavailable = set(svc.get("unavailable_dates", []))
+    today = datetime.now(timezone.utc).date()
+    pick_date = None
+    for i in range(1, 30):
+        d = (today + timedelta(days=i)).strftime("%Y-%m-%d")
+        if d not in unavailable:
+            pick_date = d
+            break
+    assert pick_date
+
+    r = requests.get(f"{BASE}/services/{SERVICE_ID}/slots",
+                     params={"date": pick_date}, headers=auth(cust_tok), timeout=30)
+    log(f"2 GET /slots date={pick_date} 200",
+        r.status_code == 200, f"status={r.status_code}")
+    data = r.json()
+    shifts_resp = data.get("shifts", [])
+    slots = data.get("slots", [])
+    slot_times = [s["time"] for s in slots]
+
+    morning_expected = ["09:00", "09:15", "09:30", "09:45"]
+    afternoon_expected = ["14:00", "14:30"]
+
+    m_times = [s["time"] for s in slots if s.get("shift") == "Morning"]
+    a_times = [s["time"] for s in slots if s.get("shift") == "Afternoon"]
+
+    log("2 Morning slots == [09:00,09:15,09:30,09:45]",
+        m_times == morning_expected, f"got={m_times}")
+    log("2 Afternoon slots == [14:00,14:30]",
+        a_times == afternoon_expected, f"got={a_times}")
+
+    expected_union = morning_expected + afternoon_expected
+    log("2 No fallback 60m slots — slot_times == union(15m,30m) chronological",
+        slot_times == expected_union, f"all_times={slot_times}")
+
+    by_label = {s.get("label"): s for s in shifts_resp}
+    log("2 shifts[Morning].slot_minutes == 15",
+        by_label.get("Morning", {}).get("slot_minutes") == 15,
+        f"morning={by_label.get('Morning')}")
+    log("2 shifts[Afternoon].slot_minutes == 30",
+        by_label.get("Afternoon", {}).get("slot_minutes") == 30,
+        f"afternoon={by_label.get('Afternoon')}")
+
+    # Restore defaults
+    restore = {
         "shifts": [{"label": "Full day", "start": "09:00", "end": "17:00", "enabled": True}],
         "slot_minutes": 15,
+        "name": "City Health Clinic",
     }
-    r = set_availability(staff_tok, body5)
-    record("5.pre POST /availability 200", r.status_code == 200,
-           f"status={r.status_code} body={r.text[:300]}")
+    r = requests.post(f"{BASE}/services/{SERVICE_ID}/availability",
+                      json=restore, headers=auth(owner_tok), timeout=30)
+    log("Restore defaults (Full day 09-17, slot_minutes=15)",
+        r.status_code == 200, f"status={r.status_code}")
 
-    slots_resp = get_slots(date)
-    slot_list = slots_resp.get("slots") or []
-    record("5.a slots contain 10:00", any(s["time"] == "10:00" for s in slot_list),
-           f"first5={[s['time'] for s in slot_list[:5]]}")
-    record("5.b every slot.shift == 'Full day'",
-           all(s.get("shift") == "Full day" for s in slot_list),
-           f"sample={[s.get('shift') for s in slot_list[:3]]}")
-
-    created_id = None
-    try:
-        rr = requests.post(
-            f"{API}/appointments",
-            headers=auth(customer_tok),
-            json={"service_id": SERVICE_ID, "scheduled_date": date, "scheduled_time": "10:00"},
-            timeout=30,
-        )
-        ok = rr.status_code == 200
-        record("5.c customer POST /appointments 200", ok,
-               f"status={rr.status_code} body={rr.text[:300]}")
-        if ok:
-            data = rr.json()
-            created_id = data.get("id") or data.get("appointment_id")
-            record("5.d appointment persisted with correct slot",
-                   data.get("scheduled_date") == date and data.get("scheduled_time") == "10:00",
-                   f"date={data.get('scheduled_date')} time={data.get('scheduled_time')}")
-    finally:
-        if created_id:
-            rc = requests.post(
-                f"{API}/appointments/{created_id}/cancel",
-                headers=auth(customer_tok),
-                timeout=30,
-            )
-            if rc.status_code != 200:
-                rc = requests.delete(
-                    f"{API}/appointments/{created_id}",
-                    headers=auth(customer_tok),
-                    timeout=30,
-                )
-            record("5.e cleanup: cancel/delete appointment",
-                   rc.status_code in (200, 204), f"status={rc.status_code}")
-
-    # ================= Final state check =================
-    final_svc = get_svc_raw()
-    final_shifts = final_svc.get("shifts", []) or []
-    ok_final = (
-        len(final_shifts) == 1
-        and final_shifts[0].get("label") == "Full day"
-        and final_shifts[0].get("start") == "09:00"
-        and final_shifts[0].get("end") == "17:00"
-        and final_shifts[0].get("enabled", True) is True
-        and final_svc.get("slot_minutes") == 15
-    )
-    record("final state is 'Full day' 09:00-17:00 slot_minutes=15", ok_final,
-           f"shifts={final_shifts} slot_minutes={final_svc.get('slot_minutes')}")
-
-    passed = sum(1 for _, ok, _ in results if ok)
-    total = len(results)
-    print(f"\n=== {passed}/{total} passed ===")
-    for name, ok, detail in results:
+    print("\n=== SUMMARY ===")
+    passes = sum(1 for _, ok, _ in results if ok)
+    fails = sum(1 for _, ok, _ in results if not ok)
+    print(f"{passes} passed, {fails} failed out of {len(results)}")
+    for tag, ok, msg in results:
         if not ok:
-            print(f"  FAIL: {name} :: {detail}")
-    sys.exit(0 if passed == total else 1)
-
+            print(f"  FAIL: {tag} -- {msg}")
+    sys.exit(0 if fails == 0 else 1)
 
 if __name__ == "__main__":
     main()

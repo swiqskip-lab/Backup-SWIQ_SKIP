@@ -39,6 +39,8 @@ class User(BaseModel):
     name: str
     role: str  # customer | staff | admin
     service_id: Optional[str] = None  # for staff: which service they manage
+    # Permission tier inside a client: 'owner' (can edit profile / shifts) or 'assistant' (dashboard only)
+    staff_role: str = "owner"
     phone: str = ""
     address: str = ""
     photo: str = ""  # base64 data URL or URL
@@ -76,6 +78,7 @@ class Shift(BaseModel):
     start: str = "09:00"
     end: str = "12:00"
     enabled: bool = True
+    slot_minutes: Optional[int] = None  # Per-shift override (falls back to service.slot_minutes)
 
 class Service(BaseModel):
     service_id: str
@@ -207,6 +210,15 @@ async def require_staff(user: User = Depends(get_current_user)) -> User:
     if user.role not in ("staff", "admin"):
         raise HTTPException(403, "Staff only")
     return user
+
+async def require_owner_or_admin(user: User = Depends(get_current_user)) -> User:
+    """Only a client 'owner' (or admin) may change the service profile / shifts / availability.
+    Client 'assistants' get dashboard access but may NOT edit the profile."""
+    if user.role == "admin":
+        return user
+    if user.role == "staff" and (user.staff_role or "owner") == "owner":
+        return user
+    raise HTTPException(403, "Only the client owner can edit the profile. Assistants have dashboard-only access.")
 
 async def require_admin(user: User = Depends(get_current_user)) -> User:
     if user.role != "admin":
@@ -382,7 +394,7 @@ async def update_status(service_id: str, body: StatusUpdateIn, user: User = Depe
     return Service(**res)
 
 @api_router.post("/services/{service_id}/availability", response_model=Service)
-async def update_availability(service_id: str, body: AvailabilityUpdateIn, user: User = Depends(require_staff)):
+async def update_availability(service_id: str, body: AvailabilityUpdateIn, user: User = Depends(require_owner_or_admin)):
     update = {k: v for k, v in body.dict().items() if v is not None}
     if not update:
         raise HTTPException(400, "Nothing to update")
@@ -474,7 +486,7 @@ async def get_slots(service_id: str, date: str):
     if date in unavailable:
         return {"date": date, "available": False, "reason": "Marked unavailable", "slots": [], "shifts": []}
 
-    step = service.get("slot_minutes", 15)
+    step_default = service.get("slot_minutes", 15)
     capacity = service.get("slot_capacity", 1)
     blocked = set((service.get("unavailable_slots", {}) or {}).get(date, []))
     day_shifts = _shifts_for_date(service, date)
@@ -488,6 +500,9 @@ async def get_slots(service_id: str, date: str):
     for sh in day_shifts:
         start_m = _minutes(sh["start"])
         end_m = _minutes(sh["end"])
+        step = int(sh.get("slot_minutes") or step_default)
+        if step <= 0:
+            step = step_default
         times: List[str] = []
         cur = start_m
         while cur + step <= end_m:
@@ -498,6 +513,7 @@ async def get_slots(service_id: str, date: str):
             "label": sh.get("label", "Shift"),
             "start": sh["start"],
             "end": sh["end"],
+            "slot_minutes": step,
             "slots": times,
         })
         all_times.extend(times)
@@ -965,6 +981,7 @@ class AdminCreateUserIn(BaseModel):
     service_id: Optional[str] = None
     phone: str = ""
     address: str = ""
+    staff_role: str = "owner"  # owner | assistant
 
 class AdminUpdateUserIn(BaseModel):
     name: Optional[str] = None
@@ -974,6 +991,7 @@ class AdminUpdateUserIn(BaseModel):
     phone: Optional[str] = None
     address: Optional[str] = None
     photo: Optional[str] = None
+    staff_role: Optional[str] = None  # owner | assistant
 
 class AdminSetPasswordIn(BaseModel):
     new_password: str
@@ -1064,6 +1082,7 @@ async def admin_create_user(body: AdminCreateUserIn, user: User = Depends(requir
         "phone": body.phone,
         "address": body.address,
         "photo": "",
+        "staff_role": body.staff_role if body.role == "staff" else "owner",
         "password": hash_password(body.password),
         "created_at": datetime.now(timezone.utc),
     }

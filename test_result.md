@@ -440,6 +440,24 @@ agent_communication:
       and 404 for invalid — that's the only new endpoint dependency.
   - agent: "testing"
     message: |
+      Security & shift regression (2026-04-21): /app/backend_test.py 16/16 PASS against the public preview URL.
+
+      1) staff_role + assistant restriction:
+         (a) POST /api/admin/users for nurse@queuelive.com role=staff, staff_role=assistant, service_id=svc_demo_clinic → 200, response includes staff_role:"assistant".
+         (b) Login nurse@queuelive.com/nurse123 → 200.
+         (c) As nurse, POST /api/services/svc_demo_clinic/availability {"name":"Hack"} → 403 with detail "Only the client owner can edit the profile. Assistants have dashboard-only access." ✅
+         (d) As owner doctor@queuelive.com, same PATCH {"name":"Dr. Smith Clinic"} → 200. ✅
+         (e) Admin PATCH /api/admin/users/{nurse_id} {"staff_role":"owner"} → 200, echoes staff_role:"owner". Nurse (same JWT) can now POST /availability → 200. ✅
+         (f) DELETE /api/admin/users/{nurse_id} as admin → 200. ✅
+
+      2) Per-shift slot_minutes:
+         POST /availability with {shifts:[{Morning 09:00-10:00 sm=15},{Afternoon 14:00-15:00 sm=30}], slot_minutes:60} → 200.
+         GET /slots?date=<future> → Morning slots exactly ["09:00","09:15","09:30","09:45"], Afternoon ["14:00","14:30"], global slot list is the exact chronological union (no 60m fallback leakage). shifts[Morning].slot_minutes == 15 and shifts[Afternoon].slot_minutes == 30 echo correctly. ✅
+
+      Final state restored: shifts=[{label:"Full day", start:"09:00", end:"17:00", enabled:true}], slot_minutes:15, name:"City Health Clinic". No backend code modified.
+
+  - agent: "testing"
+    message: |
       Backend regression PASSED — 15/15 checks in /app/backend_test.py against the public preview URL.
       * GET /api/services/svc_demo_clinic/slots?date=YYYY-MM-DD returns {available:true, slots:[...]} with each slot
         having {time, available, blocked, booked, capacity} and all `time` values as 24h "HH:MM".

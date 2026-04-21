@@ -12,6 +12,7 @@ import {
   KeyboardAvoidingView,
   Platform,
   Linking,
+  Image,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -23,6 +24,7 @@ import { to12h, prettyDate } from '../../utils/time';
 
 export default function StaffDashboard() {
   const { user, token } = useAuth();
+  const isOwner = user?.role === 'admin' || (user as any)?.staff_role !== 'assistant';
   const router = useRouter();
   const [services, setServices] = useState<any[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
@@ -354,26 +356,40 @@ export default function StaffDashboard() {
           <TouchableOpacity
             testID="staff-category-readonly"
             style={styles.categoryChip}
-            onPress={() => router.push('/edit-profile')}
-            activeOpacity={0.7}
+            onPress={() => isOwner ? router.push('/edit-profile') : null}
+            activeOpacity={isOwner ? 0.7 : 1}
           >
             <Ionicons name="lock-closed" size={11} color={COLORS.textMuted} />
             <Text style={styles.categoryChipText}>{service.category.toUpperCase()}</Text>
-            <Text style={styles.categoryChipHint}>Change in Edit profile</Text>
+            <Text style={styles.categoryChipHint}>{isOwner ? 'Change in Edit profile' : 'Read-only for assistants'}</Text>
           </TouchableOpacity>
         ) : null}
 
         {service?.client_code ? (
-          <TouchableOpacity
-            testID="staff-provider-code"
-            style={styles.codeRow}
-            onPress={() => copyCode(service.client_code)}
-          >
-            <Ionicons name="key" size={14} color={COLORS.accent} />
-            <Text style={styles.codeRowText}>{service.client_code}</Text>
-            <Text style={styles.codeRowHint}>Tap to copy · share with visitors</Text>
-            <Ionicons name="copy-outline" size={14} color={COLORS.textMuted} />
-          </TouchableOpacity>
+          <View style={styles.qrCard}>
+            <View style={styles.qrImageWrap}>
+              <Image
+                source={{ uri: `https://api.qrserver.com/v1/create-qr-code/?data=${encodeURIComponent('swiq://service/' + service.client_code)}&size=200x200&margin=4` }}
+                style={styles.qrImage}
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.qrTitle}>Your service QR</Text>
+              <Text style={styles.qrSub}>Customers scan to jump straight to this profile.</Text>
+              <TouchableOpacity onPress={() => copyCode(service.client_code)} style={styles.qrCodeRow}>
+                <Ionicons name="key" size={12} color={COLORS.accent} />
+                <Text style={styles.qrCode}>{service.client_code}</Text>
+                <Ionicons name="copy-outline" size={12} color={COLORS.textMuted} />
+              </TouchableOpacity>
+            </View>
+          </View>
+        ) : null}
+
+        {!isOwner ? (
+          <View style={styles.assistantBanner}>
+            <Ionicons name="shield-half" size={14} color={COLORS.accent} />
+            <Text style={styles.assistantBannerText}>You're signed in as an assistant. The owner manages the schedule & profile.</Text>
+          </View>
         ) : null}
 
         <View style={styles.statusSwitcher}>
@@ -972,6 +988,30 @@ const styles = StyleSheet.create({
   },
   codeRowText: { fontSize: 14, fontWeight: '700', color: COLORS.primary, letterSpacing: 1.5 },
   codeRowHint: { fontSize: 11, color: COLORS.textMuted, marginLeft: 6 },
+  qrCard: {
+    flexDirection: 'row', alignItems: 'center', gap: SPACING.md,
+    padding: SPACING.md, borderRadius: RADIUS.card,
+    backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border,
+  },
+  qrImageWrap: {
+    padding: 6, borderRadius: 12,
+    backgroundColor: '#fff', borderWidth: 1, borderColor: COLORS.border,
+  },
+  qrImage: { width: 96, height: 96, borderRadius: 6, backgroundColor: '#fff' },
+  qrTitle: { fontSize: 14, fontWeight: '700', color: COLORS.primary },
+  qrSub: { fontSize: 11, color: COLORS.textMuted, marginTop: 2 },
+  qrCodeRow: {
+    flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 8,
+    paddingHorizontal: 10, paddingVertical: 6,
+    borderRadius: 999, backgroundColor: COLORS.surfaceMuted, alignSelf: 'flex-start',
+  },
+  qrCode: { fontSize: 12, fontWeight: '700', color: COLORS.primary, letterSpacing: 1.2 },
+  assistantBanner: {
+    flexDirection: 'row', alignItems: 'center', gap: 6,
+    paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999,
+    backgroundColor: '#E8F1FF', borderWidth: 1, borderColor: COLORS.border,
+  },
+  assistantBannerText: { fontSize: 11, color: COLORS.primary, fontWeight: '600', flex: 1 },
   waitingHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: SPACING.md },
   walkInBtn: {
     flexDirection: 'row', alignItems: 'center', gap: 6,

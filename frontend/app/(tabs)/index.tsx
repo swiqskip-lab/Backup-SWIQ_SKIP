@@ -112,9 +112,15 @@ export default function Discover() {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} tintColor={COLORS.primary} />}
       >
         <View style={styles.topBrandRow}>
-          <SwiqLogo size="md" shadow />
+          <View style={styles.brandFrame}>
+            <SwiqLogo size={64} shadow testID="home-brand-logo" />
+          </View>
+          <View style={styles.brandTitleWrap}>
+            <Text style={styles.brandTitleSm}>SWIQ</Text>
+            <Text style={styles.brandTagSm}>Skip the wait</Text>
+          </View>
           <TouchableOpacity onPress={() => router.push('/(tabs)/scan')} style={styles.brandScanBtn} testID="discover-scan-shortcut">
-            <Ionicons name="qr-code-outline" size={18} color={COLORS.accent} />
+            <Ionicons name="qr-code-outline" size={20} color={COLORS.accent} />
           </TouchableOpacity>
         </View>
 
@@ -240,13 +246,27 @@ const styles = StyleSheet.create({
   topBrandRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    gap: SPACING.md,
     marginTop: -4,
-    marginBottom: -6,
+    marginBottom: -4,
+  },
+  brandFrame: {
+    padding: 5,
+    borderRadius: 20,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  brandTitleWrap: { flex: 1, gap: 2 },
+  brandTitleSm: {
+    fontSize: 22, fontWeight: '900', color: COLORS.primary, letterSpacing: -0.5,
+  },
+  brandTagSm: {
+    fontSize: 11, color: COLORS.accent, letterSpacing: 1.8, fontWeight: '700',
   },
   brandScanBtn: {
-    width: 38, height: 38, borderRadius: 19,
-    backgroundColor: COLORS.surfaceMuted,
+    width: 44, height: 44, borderRadius: 22,
+    backgroundColor: COLORS.surface,
     alignItems: 'center', justifyContent: 'center',
     borderWidth: 1, borderColor: COLORS.border,
   },

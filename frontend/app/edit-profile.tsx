@@ -322,14 +322,31 @@ export default function EditProfile() {
                         </TouchableOpacity>
                       </View>
                       {sh.enabled ? (
-                        <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
-                          <View style={{ flex: 1 }}>
-                            <TimePickerField label="START" value={sh.start || defaults[i].start} onChange={(t) => updateShift(i, { start: t })} testID={`edit-profile-shift-${i}-start`} />
+                        <>
+                          <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                            <View style={{ flex: 1 }}>
+                              <TimePickerField label="START" value={sh.start || defaults[i].start} onChange={(t) => updateShift(i, { start: t })} testID={`edit-profile-shift-${i}-start`} />
+                            </View>
+                            <View style={{ flex: 1 }}>
+                              <TimePickerField label="END" value={sh.end || defaults[i].end} onChange={(t) => updateShift(i, { end: t })} testID={`edit-profile-shift-${i}-end`} />
+                            </View>
                           </View>
-                          <View style={{ flex: 1 }}>
-                            <TimePickerField label="END" value={sh.end || defaults[i].end} onChange={(t) => updateShift(i, { end: t })} testID={`edit-profile-shift-${i}-end`} />
+                          <View style={{ flexDirection: 'row', gap: 8, marginTop: 6, alignItems: 'center' }}>
+                            <Text style={styles.miniLabel}>SLOT MINUTES (per person)</Text>
+                            <TextInput
+                              testID={`edit-profile-shift-${i}-slotmin`}
+                              value={String(sh.slot_minutes || '')}
+                              onChangeText={(t) => {
+                                const n = parseInt(t);
+                                updateShift(i, { slot_minutes: isNaN(n) ? undefined : n });
+                              }}
+                              placeholder="default"
+                              keyboardType="numeric"
+                              placeholderTextColor={COLORS.textMuted}
+                              style={[styles.input, { width: 80, textAlign: 'center' }]}
+                            />
                           </View>
-                        </View>
+                        </>
                       ) : null}
                     </View>
                   ));

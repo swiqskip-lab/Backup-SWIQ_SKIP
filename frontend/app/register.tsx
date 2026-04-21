@@ -14,6 +14,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Link, useRouter } from 'expo-router';
 import { useAuth, Role } from '../auth';
 import { COLORS, SPACING, RADIUS } from '../theme';
+import SwiqLogo from '../components/SwiqLogo';
 
 export default function Register() {
   const { register } = useAuth();
@@ -51,8 +52,11 @@ export default function Register() {
         style={{ flex: 1 }}
       >
         <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+          <View style={{ alignItems: 'center', marginBottom: 8 }}>
+            <SwiqLogo size="lg" shadow testID="register-brand-logo" />
+          </View>
           <Text style={styles.brand}>Create account</Text>
-          <Text style={styles.subtitle}>Join QueueLive</Text>
+          <Text style={styles.subtitle}>Join SWIQ — skip the wait</Text>
 
           <View style={styles.card}>
             <Text style={styles.label}>FULL NAME</Text>

@@ -112,7 +112,7 @@ export default function Discover() {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} tintColor={COLORS.primary} />}
       >
         <View style={styles.topBrandRow}>
-          <SwiqLogo size="md" withTick withTagline={false} />
+          <SwiqLogo size="md" shadow />
           <TouchableOpacity onPress={() => router.push('/(tabs)/scan')} style={styles.brandScanBtn} testID="discover-scan-shortcut">
             <Ionicons name="qr-code-outline" size={18} color={COLORS.accent} />
           </TouchableOpacity>

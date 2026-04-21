@@ -208,6 +208,18 @@ frontend:
     status_history:
       - working: "NA"
         agent: "main"
+  - agent: "main"
+    message: |
+      User provided an updated polished logo (blue rounded-square with "swiQ" wordmark).
+      Replaced all app icons and branding with this image:
+        - /app/frontend/assets/images/icon.png + adaptive-icon.png + splash-icon.png + favicon.png
+        - /app/frontend/assets/branding/swiq_app_icon.png
+      Rewrote SwiqLogo component to render the actual image:
+        - Native (iOS/Android): expo-image with require()
+        - Web: plain <img> tag via React.createElement (bypasses RN-Web asset registry SSR issue)
+      Placed SwiqLogo on: splash screen (xl with shadow), login screen (xl with shadow), register screen
+      (lg with shadow), Discover tab header (md with shadow + QR scan shortcut).
+      Sizes available: xs/sm/md/lg/xl + custom pixel size. No backend changes.
         comment: |
           Larger slot chips (min 92px wide), AM/PM times, rounded, 'Booked' label on unavailable slots, legend row.
           Date pills now also show month (e.g. APR) for clarity.

@@ -15,6 +15,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, Link } from 'expo-router';
 import { useAuth } from '../auth';
 import { COLORS, SPACING, RADIUS } from '../theme';
+import SwiqLogo from '../components/SwiqLogo';
 
 export default function Login() {
   const { login } = useAuth();
@@ -45,11 +46,7 @@ export default function Login() {
       >
         <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
           <View style={styles.header}>
-            <Image
-              source={{ uri: 'https://customer-assets.emergentagent.com/job_wait-status-live/artifacts/jv0eekfk_ChatGPT%20Image%20Apr%2020%2C%202026%2C%2006_30_11%20PM.png' }}
-              style={styles.brandLogo}
-              resizeMode="contain"
-            />
+            <SwiqLogo size="xl" shadow testID="login-brand-logo" />
             <Text style={styles.subtitle}>Skip the wait · Your live queue, anywhere.</Text>
           </View>
 

@@ -1,125 +1,77 @@
 import React from 'react';
-import { View, Text, StyleSheet, Platform } from 'react-native';
+import { View, StyleSheet, Platform, Image as RNImage } from 'react-native';
+import { Image as ExpoImage } from 'expo-image';
 
-const BRAND = {
-  blue: '#2D4FD9',
-  green: '#5CB92A',
-  greenLight: '#9BE861',
-  yellow: '#F5D800',
-  white: '#FFFFFF',
-};
+// Bundled asset (native)
+const SWIQ_LOGO = require('../assets/branding/swiq_app_icon.png');
+// CDN URL (web — known-good direct URL, avoids RN-Web's asset registry issue)
+const SWIQ_LOGO_WEB = 'https://customer-assets.emergentagent.com/job_wait-status-live/artifacts/u02zxmjr_IMG_5530.PNG';
 
 interface Props {
-  size?: 'sm' | 'md' | 'lg';
-  monochrome?: boolean;      // white-only variant for light headers on dark bg
-  textColor?: string;        // primary color when monochrome
-  withTick?: boolean;        // small check badge above
-  withTagline?: boolean;
+  size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl' | number;
+  rounded?: boolean;
+  shadow?: boolean;
+  testID?: string;
 }
 
-const SIZES = {
-  sm: { font: 20, gap: 1, tick: 14, pad: 0 },
-  md: { font: 30, gap: 2, tick: 18, pad: 0 },
-  lg: { font: 44, gap: 3, tick: 24, pad: 0 },
-};
+const SIZE_MAP = { xs: 28, sm: 40, md: 56, lg: 88, xl: 140 };
 
-export default function SwiqLogo({
-  size = 'md',
-  monochrome = false,
-  textColor = '#0B1020',
-  withTick = true,
-  withTagline = false,
-}: Props) {
-  const dim = SIZES[size];
+// On web, render a literal <img> tag via createElement — this bypasses
+// RN-Web's asset registry (which silently fails under expo-router SSG).
+function WebImg({ size }: { size: number }) {
+  return React.createElement('img', {
+    src: SWIQ_LOGO_WEB,
+    width: size,
+    height: size,
+    alt: 'SWIQ',
+    style: {
+      width: size,
+      height: size,
+      objectFit: 'contain',
+      display: 'block',
+    },
+  });
+}
 
-  const letters: Array<{ ch: string; color: string }> = monochrome
-    ? [
-        { ch: 'S', color: textColor },
-        { ch: 'W', color: textColor },
-        { ch: 'I', color: textColor },
-        { ch: 'Q', color: textColor },
-      ]
-    : [
-        { ch: 'S', color: BRAND.white },
-        { ch: 'W', color: BRAND.blue },
-        { ch: 'I', color: BRAND.yellow },
-        { ch: 'Q', color: BRAND.green },
-      ];
-
-  // When monochrome (e.g. on a white header), S must still be visible.
-  if (monochrome) {
-    letters[0].color = textColor;
-  }
+export default function SwiqLogo({ size = 'md', rounded = true, shadow = false, testID }: Props) {
+  const dim = typeof size === 'number' ? size : SIZE_MAP[size];
+  const radius = rounded ? dim * 0.22 : 0;
 
   return (
-    <View style={styles.wrap} testID="swiq-logo">
-      {withTick ? (
-        <View style={[styles.tickBadge, { width: dim.tick, height: dim.tick, borderRadius: dim.tick / 2 }]}>
-          <View style={[styles.tickStem, { top: dim.tick * 0.22, left: dim.tick * 0.5, height: dim.tick * 0.45 }]} />
-          <View style={[styles.tickFoot, { top: dim.tick * 0.38, left: dim.tick * 0.28, height: dim.tick * 0.22 }]} />
-        </View>
-      ) : null}
-
-      <View style={[styles.letterRow, { gap: dim.gap }]}>
-        {letters.map((L, i) => (
-          <Text
-            key={i}
-            style={[
-              styles.letter,
-              {
-                color: L.color,
-                fontSize: dim.font,
-                lineHeight: dim.font * 1.08,
-              },
-            ]}
-          >
-            {L.ch}
-          </Text>
-        ))}
-      </View>
-
-      {withTagline ? (
-        <Text style={[styles.tagline, { fontSize: Math.max(9, dim.font * 0.28) }]}>
-          SKIP THE WAIT
-        </Text>
-      ) : null}
+    <View
+      testID={testID || 'swiq-logo'}
+      style={[
+        styles.wrap,
+        {
+          width: dim,
+          height: dim,
+          borderRadius: radius,
+          overflow: 'hidden',
+        },
+        shadow && styles.shadow,
+      ]}
+    >
+      {Platform.OS === 'web' ? (
+        <WebImg size={dim} />
+      ) : (
+        <ExpoImage
+          source={SWIQ_LOGO}
+          style={{ width: dim, height: dim }}
+          contentFit="contain"
+          transition={200}
+        />
+      )}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  wrap: { alignItems: 'center', justifyContent: 'center' },
-  tickBadge: {
-    backgroundColor: BRAND.green,
-    alignItems: 'center', justifyContent: 'center',
-    marginBottom: 4,
-    position: 'relative',
-  },
-  tickStem: {
-    position: 'absolute',
-    width: 2,
-    backgroundColor: '#fff',
-    borderRadius: 1,
-    transform: [{ rotate: '40deg' }],
-  },
-  tickFoot: {
-    position: 'absolute',
-    width: 2,
-    backgroundColor: '#fff',
-    borderRadius: 1,
-    transform: [{ rotate: '-45deg' }],
-  },
-  letterRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
-  letter: {
-    fontWeight: '900',
-    letterSpacing: -1.2,
-    fontFamily: Platform.select({ ios: 'System', android: 'sans-serif-black', web: 'system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif' }),
-    includeFontPadding: false,
-  },
-  tagline: {
-    marginTop: 2,
-    letterSpacing: 2.2,
-    color: BRAND.green,
-    fontWeight: '700',
+  wrap: { backgroundColor: 'transparent', alignItems: 'center', justifyContent: 'center' },
+  shadow: {
+    shadowColor: '#0E2E8A',
+    shadowOpacity: 0.25,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 6,
   },
 });

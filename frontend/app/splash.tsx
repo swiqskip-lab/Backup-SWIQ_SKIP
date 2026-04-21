@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { View, Text, StyleSheet, Animated, Easing, Platform } from 'react-native';
+import { View, Text, StyleSheet, Animated, Platform } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useAuth } from '../auth';
 import SwiqLogo from '../components/SwiqLogo';
@@ -8,7 +8,6 @@ const BRAND = {
   bg: '#05060A',
   blue: '#2D4FD9',
   green: '#5CB92A',
-  yellow: '#F5D800',
 };
 
 export default function SplashScreen() {
@@ -46,20 +45,17 @@ export default function SplashScreen() {
 
   return (
     <View style={styles.root} testID="swiq-splash">
-      {/* soft subtle accent (no big circle) */}
       <View style={styles.accentTop} />
       <View style={styles.accentBottom} />
 
-      {/* Logo in center — medium size */}
       <View style={styles.center}>
-        <SwiqLogo size="lg" withTick withTagline={false} />
+        <SwiqLogo size="xl" shadow />
         <View style={styles.pill}>
           <View style={styles.pillDot} />
           <Text style={styles.pillText}>SKIP THE WAIT · LIVE QUEUE</Text>
         </View>
       </View>
 
-      {/* small loader dots at bottom */}
       <View style={styles.dotsRow}>
         {[dot1, dot2, dot3].map((d, i) => (
           <Animated.View
@@ -98,7 +94,7 @@ const styles = StyleSheet.create({
     width: 200, height: 200, borderRadius: 100,
     backgroundColor: BRAND.green, opacity: 0.10,
   },
-  center: { alignItems: 'center', gap: 14 },
+  center: { alignItems: 'center', gap: 18 },
   pill: {
     flexDirection: 'row', alignItems: 'center', gap: 8,
     paddingHorizontal: 14, paddingVertical: 8,

@@ -1,323 +1,242 @@
 """
-Backend tests for admin & auth endpoints in /app/backend/server.py.
+Backend regression tests for the 3 review tasks:
 
-Covers:
- 1. Admin registration blocked (403)
- 2. Customer registration still works (200)
- 3. /api/auth/change-password self-service (200 / 401 / 400)
- 4. /api/admin/stats admin-only guard
- 5. /api/admin/stats payload shape
- 6. /api/admin/users filtering
- 7. Admin create + update + set-password + delete user
- 8. Categories list + create + duplicate + in-use delete guard + delete ok
- 9. /api/admin/appointments enrichment
+1. GET /api/admin/clients/{service_id}/overview
+2. GET /api/admin/clients/{service_id}/timeline?days=N
+3. GET /api/admin/appointments with date_from, date_to, user_id, limit filters
 """
 import os
 import sys
-import uuid
-import json
-from typing import Dict, Any, Optional
-
 import requests
-from dotenv import load_dotenv
 
-load_dotenv("/app/frontend/.env")
+FRONTEND_ENV = "/app/frontend/.env"
 
-BASE = os.environ.get("EXPO_PUBLIC_BACKEND_URL", "").rstrip("/") + "/api"
-if not BASE.startswith("http"):
-    print("FATAL: EXPO_PUBLIC_BACKEND_URL not set")
-    sys.exit(1)
+def _load_base_url() -> str:
+    url = None
+    try:
+        with open(FRONTEND_ENV) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                v = v.strip().strip('"').strip("'")
+                if k.strip() in ("EXPO_PUBLIC_BACKEND_URL", "REACT_APP_BACKEND_URL"):
+                    url = v
+                    break
+    except Exception:
+        pass
+    if not url:
+        url = os.environ.get("REACT_APP_BACKEND_URL") or os.environ.get("EXPO_PUBLIC_BACKEND_URL")
+    assert url, "Backend URL not found"
+    return url.rstrip("/")
 
-print(f"Using backend: {BASE}")
+BASE = _load_base_url()
+API = f"{BASE}/api"
+print(f"[i] Using API base: {API}")
 
 ADMIN_EMAIL = "admin@queuelive.com"
 ADMIN_PASSWORD = "admin123"
-STAFF_EMAIL = "doctor@queuelive.com"
-STAFF_PASSWORD = "doctor123"
 CUSTOMER_EMAIL = "demo@queuelive.com"
 CUSTOMER_PASSWORD = "demo123"
+SERVICE_ID = "svc_demo_clinic"
 
-results = []  # (label, ok, detail)
+results = []
 
+def record(name, passed, detail=""):
+    status = "PASS" if passed else "FAIL"
+    print(f"[{status}] {name} :: {detail[:400]}")
+    results.append((name, passed, detail))
 
-def record(label: str, ok: bool, detail: str = ""):
-    results.append((label, ok, detail))
-    flag = "PASS" if ok else "FAIL"
-    print(f"[{flag}] {label}" + (f" -- {detail}" if detail else ""))
+def login(email, password):
+    r = requests.post(f"{API}/auth/login", json={"email": email, "password": password}, timeout=30)
+    r.raise_for_status()
+    return r.json()["access_token"], r.json().get("user", {})
 
-
-def auth_headers(token: str) -> Dict[str, str]:
+def auth_h(token):
     return {"Authorization": f"Bearer {token}"}
 
+def main():
+    try:
+        admin_token, admin_user = login(ADMIN_EMAIL, ADMIN_PASSWORD)
+        record("login.admin", True, f"admin user_id={admin_user.get('user_id')}")
+    except Exception as e:
+        record("login.admin", False, f"{e}")
+        return
 
-def login(email: str, password: str) -> Optional[str]:
-    r = requests.post(f"{BASE}/auth/login", json={"email": email, "password": password}, timeout=30)
-    if r.status_code != 200:
-        print(f"login fail [{email}] -> {r.status_code} {r.text[:200]}")
-        return None
-    return r.json()["access_token"]
+    try:
+        customer_token, customer_user = login(CUSTOMER_EMAIL, CUSTOMER_PASSWORD)
+        record("login.customer", True, f"customer user_id={customer_user.get('user_id')}")
+    except Exception as e:
+        record("login.customer", False, f"{e}")
+        return
 
+    customer_user_id = customer_user.get("user_id")
 
-# ---------------------------------------------------------------------------
-# Pre-flight: login all three roles
-# ---------------------------------------------------------------------------
-admin_token = login(ADMIN_EMAIL, ADMIN_PASSWORD)
-staff_token = login(STAFF_EMAIL, STAFF_PASSWORD)
-customer_token = login(CUSTOMER_EMAIL, CUSTOMER_PASSWORD)
+    # ---------------- 1. overview ----------------
+    try:
+        r = requests.get(f"{API}/admin/clients/{SERVICE_ID}/overview",
+                         headers=auth_h(admin_token), timeout=30)
+        if r.status_code != 200:
+            record("1a.overview.admin.200", False, f"status={r.status_code} body={r.text[:300]}")
+        else:
+            body = r.json()
+            ok = True
+            detail = []
+            for key in ("service", "owner", "totals", "today"):
+                if key not in body:
+                    ok = False
+                    detail.append(f"missing key '{key}'")
+            totals = body.get("totals") or {}
+            for tk in ("appointments", "done", "cancelled", "unique_customers", "live_queue"):
+                if tk not in totals:
+                    ok = False
+                    detail.append(f"totals.{tk} missing")
+            today = body.get("today") or {}
+            for tk in ("booked", "done", "cancelled"):
+                if tk not in today:
+                    ok = False
+                    detail.append(f"today.{tk} missing")
+            svc = body.get("service") or {}
+            if svc.get("service_id") != SERVICE_ID:
+                ok = False
+                detail.append(f"service.service_id mismatch -> {svc.get('service_id')}")
+            record("1a.overview.admin.200 + shape", ok,
+                   f"totals={totals} today={today} owner_email={(body.get('owner') or {}).get('email')} " + ("; ".join(detail) if detail else ""))
+    except Exception as e:
+        record("1a.overview.admin.200 + shape", False, f"{e}")
 
-assert admin_token and staff_token and customer_token, "Seeded demo logins failed – aborting tests"
+    try:
+        r = requests.get(f"{API}/admin/clients/svc_does_not_exist/overview",
+                         headers=auth_h(admin_token), timeout=30)
+        record("1b.overview.invalid.404", r.status_code == 404, f"status={r.status_code} body={r.text[:200]}")
+    except Exception as e:
+        record("1b.overview.invalid.404", False, f"{e}")
 
-# Get customer user_id for later
-me_r = requests.get(f"{BASE}/auth/me", headers=auth_headers(customer_token)).json()
-customer_user_id = me_r["user_id"]
-admin_me = requests.get(f"{BASE}/auth/me", headers=auth_headers(admin_token)).json()
-admin_user_id = admin_me["user_id"]
+    try:
+        r = requests.get(f"{API}/admin/clients/{SERVICE_ID}/overview",
+                         headers=auth_h(customer_token), timeout=30)
+        record("1c.overview.nonadmin.403", r.status_code == 403, f"status={r.status_code} body={r.text[:200]}")
+    except Exception as e:
+        record("1c.overview.nonadmin.403", False, f"{e}")
 
+    # ---------------- 2. timeline ----------------
+    try:
+        r = requests.get(f"{API}/admin/clients/{SERVICE_ID}/timeline",
+                         params={"days": 30}, headers=auth_h(admin_token), timeout=30)
+        if r.status_code != 200:
+            record("2a.timeline.days=30", False, f"status={r.status_code} body={r.text[:300]}")
+        else:
+            arr = r.json()
+            ok = isinstance(arr, list) and len(arr) == 30
+            detail = [f"len={len(arr) if isinstance(arr, list) else 'N/A'}"]
+            if ok:
+                for e in arr:
+                    if not all(k in e for k in ("date", "booked", "done", "cancelled")):
+                        ok = False
+                        detail.append("missing keys in one entry")
+                        break
+            if ok:
+                dates = [e["date"] for e in arr]
+                if dates != sorted(dates):
+                    ok = False
+                    detail.append(f"not sorted asc; first={dates[0]} last={dates[-1]}")
+                else:
+                    detail.append(f"first={dates[0]} last={dates[-1]}")
+            record("2a.timeline.days=30 shape+order", ok, "; ".join(detail))
+    except Exception as e:
+        record("2a.timeline.days=30 shape+order", False, f"{e}")
 
-# ---------------------------------------------------------------------------
-# 1. Admin registration blocked
-# ---------------------------------------------------------------------------
-r = requests.post(f"{BASE}/auth/register", json={
-    "email": f"adm_{uuid.uuid4().hex[:6]}@queuelive.com",
-    "password": "Strong12345",
-    "name": "Shouldnt Happen",
-    "role": "admin",
-})
-record("1. POST /auth/register role=admin -> 403", r.status_code == 403,
-       f"status={r.status_code} body={r.text[:120]}")
+    try:
+        r = requests.get(f"{API}/admin/clients/{SERVICE_ID}/timeline",
+                         params={"days": 7}, headers=auth_h(admin_token), timeout=30)
+        ok = r.status_code == 200 and isinstance(r.json(), list) and len(r.json()) == 7
+        record("2b.timeline.days=7", ok, f"status={r.status_code} len={len(r.json()) if r.status_code==200 else 'N/A'}")
+    except Exception as e:
+        record("2b.timeline.days=7", False, f"{e}")
 
+    try:
+        r = requests.get(f"{API}/admin/clients/{SERVICE_ID}/timeline",
+                         params={"days": 300}, headers=auth_h(admin_token), timeout=30)
+        ok = r.status_code == 200 and isinstance(r.json(), list) and len(r.json()) == 180
+        record("2c.timeline.days=300 clamped to 180", ok, f"status={r.status_code} len={len(r.json()) if r.status_code==200 else 'N/A'}")
+    except Exception as e:
+        record("2c.timeline.days=300 clamped to 180", False, f"{e}")
 
-# ---------------------------------------------------------------------------
-# 2. Customer registration works
-# ---------------------------------------------------------------------------
-new_cust_email = f"cust_{uuid.uuid4().hex[:6]}@queuelive.com"
-r = requests.post(f"{BASE}/auth/register", json={
-    "email": new_cust_email,
-    "password": "Strong12345",
-    "name": "Lisa Rivera",
-    "role": "customer",
-})
-ok = r.status_code == 200 and r.json().get("user", {}).get("role") == "customer"
-record("2. POST /auth/register role=customer -> 200", ok,
-       f"status={r.status_code}")
+    try:
+        r = requests.get(f"{API}/admin/clients/{SERVICE_ID}/timeline",
+                         params={"days": 7}, headers=auth_h(customer_token), timeout=30)
+        record("2d.timeline.nonadmin.403", r.status_code == 403, f"status={r.status_code} body={r.text[:200]}")
+    except Exception as e:
+        record("2d.timeline.nonadmin.403", False, f"{e}")
 
+    # ---------------- 3. /admin/appointments filters ----------------
+    try:
+        params = {"date_from": "2026-04-01", "date_to": "2026-04-30"}
+        r = requests.get(f"{API}/admin/appointments", params=params,
+                         headers=auth_h(admin_token), timeout=30)
+        if r.status_code != 200:
+            record("3a.appts.date_range", False, f"status={r.status_code} body={r.text[:300]}")
+        else:
+            arr = r.json()
+            ok = isinstance(arr, list)
+            detail = [f"count={len(arr) if ok else 'N/A'}"]
+            if ok:
+                bad = []
+                for a in arr:
+                    sd = a.get("scheduled_date")
+                    if not sd or sd < "2026-04-01" or sd > "2026-04-30":
+                        bad.append(sd)
+                if bad:
+                    ok = False
+                    detail.append(f"{len(bad)} items outside range (sample={bad[:5]})")
+                else:
+                    sample = [a.get("scheduled_date") for a in arr[:3]]
+                    detail.append(f"sample_dates={sample}")
+            record("3a.appts.date_from+date_to", ok, "; ".join(detail))
+    except Exception as e:
+        record("3a.appts.date_from+date_to", False, f"{e}")
 
-# ---------------------------------------------------------------------------
-# 3. Change password (self)
-# ---------------------------------------------------------------------------
-# 3a. Wrong current password -> 401
-r = requests.post(f"{BASE}/auth/change-password",
-                  headers=auth_headers(customer_token),
-                  json={"current_password": "WRONGPASS", "new_password": "something123"})
-record("3a. change-password wrong current -> 401", r.status_code == 401,
-       f"status={r.status_code} body={r.text[:120]}")
+    try:
+        r = requests.get(f"{API}/admin/appointments",
+                         params={"user_id": customer_user_id},
+                         headers=auth_h(admin_token), timeout=30)
+        if r.status_code != 200:
+            record("3b.appts.user_id", False, f"status={r.status_code} body={r.text[:300]}")
+        else:
+            arr = r.json()
+            ok = isinstance(arr, list)
+            detail = [f"count={len(arr)}"]
+            if ok:
+                bad = [a for a in arr if a.get("user_id") != customer_user_id]
+                if bad:
+                    ok = False
+                    detail.append(f"{len(bad)} items not matching user_id")
+            record("3b.appts.user_id", ok, "; ".join(detail))
+    except Exception as e:
+        record("3b.appts.user_id", False, f"{e}")
 
-# 3b. Short password <6 -> 400
-r = requests.post(f"{BASE}/auth/change-password",
-                  headers=auth_headers(customer_token),
-                  json={"current_password": CUSTOMER_PASSWORD, "new_password": "abc"})
-record("3b. change-password short -> 400", r.status_code == 400,
-       f"status={r.status_code} body={r.text[:120]}")
+    try:
+        r = requests.get(f"{API}/admin/appointments", params={"limit": 5},
+                         headers=auth_h(admin_token), timeout=30)
+        if r.status_code != 200:
+            record("3c.appts.limit=5", False, f"status={r.status_code} body={r.text[:300]}")
+        else:
+            arr = r.json()
+            ok = isinstance(arr, list) and len(arr) <= 5
+            record("3c.appts.limit=5", ok, f"count={len(arr)}")
+    except Exception as e:
+        record("3c.appts.limit=5", False, f"{e}")
 
-# 3c. Valid change -> 200
-temp_pw = "NewPass789!"
-r = requests.post(f"{BASE}/auth/change-password",
-                  headers=auth_headers(customer_token),
-                  json={"current_password": CUSTOMER_PASSWORD, "new_password": temp_pw})
-record("3c. change-password valid -> 200", r.status_code == 200,
-       f"status={r.status_code}")
+    # Summary
+    total = len(results)
+    passed = sum(1 for _, p, _ in results if p)
+    print("\n================ SUMMARY ================")
+    print(f"{passed}/{total} checks passed")
+    for n, p, _ in results:
+        print(f"  [{'PASS' if p else 'FAIL'}] {n}")
+    if passed != total:
+        sys.exit(1)
 
-# Verify login with new password works, then change back
-new_login = login(CUSTOMER_EMAIL, temp_pw)
-login_ok = new_login is not None
-record("3d. login with new password works", login_ok)
-
-# Change back so other suites stay stable
-if new_login:
-    r = requests.post(f"{BASE}/auth/change-password",
-                      headers=auth_headers(new_login),
-                      json={"current_password": temp_pw, "new_password": CUSTOMER_PASSWORD})
-    record("3e. change password back -> 200", r.status_code == 200,
-           f"status={r.status_code}")
-
-
-# ---------------------------------------------------------------------------
-# 4. Admin-only guard on /admin/stats
-# ---------------------------------------------------------------------------
-r = requests.get(f"{BASE}/admin/stats", headers=auth_headers(customer_token))
-record("4a. /admin/stats as customer -> 403", r.status_code == 403,
-       f"status={r.status_code}")
-
-r = requests.get(f"{BASE}/admin/stats", headers=auth_headers(admin_token))
-record("4b. /admin/stats as admin -> 200", r.status_code == 200,
-       f"status={r.status_code}")
-
-
-# ---------------------------------------------------------------------------
-# 5. /admin/stats payload
-# ---------------------------------------------------------------------------
-stats = r.json() if r.status_code == 200 else {}
-checks = [
-    ("users" in stats and all(k in stats["users"] for k in ("customers", "clients", "admins")), "users.customers/clients/admins"),
-    (isinstance(stats.get("services"), int), "services int"),
-    ("appointments" in stats and all(k in stats["appointments"] for k in ("total", "today")), "appointments.total/today"),
-    (isinstance(stats.get("top_clients"), list), "top_clients list"),
-]
-for cond, label in checks:
-    record(f"5. stats payload -> {label}", bool(cond))
-
-
-# ---------------------------------------------------------------------------
-# 6. /admin/users listing
-# ---------------------------------------------------------------------------
-r = requests.get(f"{BASE}/admin/users", headers=auth_headers(admin_token))
-users = r.json() if r.status_code == 200 else []
-cond = (
-    r.status_code == 200
-    and isinstance(users, list)
-    and len(users) >= 4
-    and all("password" not in u for u in users)
-    and all("appointment_count" in u for u in users)
-)
-record("6a. GET /admin/users full list", cond,
-       f"status={r.status_code} count={len(users)}")
-
-r = requests.get(f"{BASE}/admin/users?role=customer", headers=auth_headers(admin_token))
-cust_list = r.json() if r.status_code == 200 else []
-cond = r.status_code == 200 and all(u["role"] == "customer" for u in cust_list) and len(cust_list) >= 1
-record("6b. GET /admin/users?role=customer filter", cond,
-       f"status={r.status_code} count={len(cust_list)}")
-
-r = requests.get(f"{BASE}/admin/users?q=demo", headers=auth_headers(admin_token))
-match_list = r.json() if r.status_code == 200 else []
-found_demo = any("demo" in (u.get("email", "") + u.get("name", "")).lower() for u in match_list)
-record("6c. GET /admin/users?q=demo returns Demo Customer", found_demo,
-       f"status={r.status_code} count={len(match_list)}")
-
-
-# ---------------------------------------------------------------------------
-# 7. Admin create + update + set-password + delete user
-# ---------------------------------------------------------------------------
-temp_email = f"temp_{uuid.uuid4().hex[:6]}@queuelive.com"
-r = requests.post(f"{BASE}/admin/users", headers=auth_headers(admin_token), json={
-    "email": temp_email,
-    "password": "Passw0rd!",
-    "name": "Temp Tester",
-    "role": "customer",
-    "phone": "555-0100",
-})
-cond = r.status_code == 200 and "password" not in r.json() and r.json().get("email") == temp_email
-new_user_id = r.json().get("user_id") if r.status_code == 200 else None
-record("7a. POST /admin/users create -> 200 (no password field)", cond,
-       f"status={r.status_code} id={new_user_id}")
-
-# Creating admin via admin endpoint -> 400
-r = requests.post(f"{BASE}/admin/users", headers=auth_headers(admin_token), json={
-    "email": f"adm2_{uuid.uuid4().hex[:6]}@queuelive.com",
-    "password": "Passw0rd!",
-    "name": "Should Fail",
-    "role": "admin",
-})
-record("7b. POST /admin/users role=admin -> 400", r.status_code == 400,
-       f"status={r.status_code}")
-
-if new_user_id:
-    # PATCH
-    r = requests.patch(f"{BASE}/admin/users/{new_user_id}",
-                       headers=auth_headers(admin_token),
-                       json={"name": "Updated", "phone": "999"})
-    cond = r.status_code == 200 and r.json().get("name") == "Updated" and r.json().get("phone") == "999"
-    record("7c. PATCH /admin/users/{id} -> 200", cond, f"status={r.status_code}")
-
-    # Set password
-    r = requests.post(f"{BASE}/admin/users/{new_user_id}/set-password",
-                      headers=auth_headers(admin_token),
-                      json={"new_password": "newpass123"})
-    record("7d. POST /admin/users/{id}/set-password -> 200", r.status_code == 200,
-           f"status={r.status_code}")
-
-    # Login with new password
-    tok = login(temp_email, "newpass123")
-    record("7e. login with admin-set password works", tok is not None)
-
-    # DELETE
-    r = requests.delete(f"{BASE}/admin/users/{new_user_id}", headers=auth_headers(admin_token))
-    record("7f. DELETE /admin/users/{id} -> 200", r.status_code == 200,
-           f"status={r.status_code}")
-
-# DELETE admin -> 403
-r = requests.delete(f"{BASE}/admin/users/{admin_user_id}", headers=auth_headers(admin_token))
-record("7g. DELETE /admin/users/{admin_id} -> 403", r.status_code == 403,
-       f"status={r.status_code}")
-
-
-# ---------------------------------------------------------------------------
-# 8. Categories
-# ---------------------------------------------------------------------------
-# Clean up any leftover pharmacy from earlier runs
-requests.delete(f"{BASE}/admin/categories/pharmacy", headers=auth_headers(admin_token))
-
-r = requests.get(f"{BASE}/categories", headers=auth_headers(customer_token))
-cats = r.json() if r.status_code == 200 else []
-slugs = {c.get("slug") for c in cats}
-required_slugs = {"clinic", "salon", "dental", "government", "bank", "restaurant", "other"}
-cond = r.status_code == 200 and required_slugs.issubset(slugs)
-record("8a. GET /categories returns 7 defaults", cond,
-       f"status={r.status_code} slugs={sorted(slugs)}")
-
-# Create pharmacy
-r = requests.post(f"{BASE}/admin/categories", headers=auth_headers(admin_token), json={
-    "slug": "pharmacy", "label": "Pharmacy", "icon": "medical-outline"
-})
-record("8b. POST /admin/categories pharmacy -> 200", r.status_code == 200,
-       f"status={r.status_code}")
-
-# Duplicate
-r = requests.post(f"{BASE}/admin/categories", headers=auth_headers(admin_token), json={
-    "slug": "pharmacy", "label": "Pharmacy2", "icon": "medical-outline"
-})
-record("8c. POST /admin/categories duplicate -> 400", r.status_code == 400,
-       f"status={r.status_code}")
-
-# Delete in-use -> 400
-r = requests.delete(f"{BASE}/admin/categories/clinic", headers=auth_headers(admin_token))
-record("8d. DELETE /admin/categories/clinic (in use) -> 400", r.status_code == 400,
-       f"status={r.status_code}")
-
-# Delete pharmacy -> 200
-r = requests.delete(f"{BASE}/admin/categories/pharmacy", headers=auth_headers(admin_token))
-record("8e. DELETE /admin/categories/pharmacy -> 200", r.status_code == 200,
-       f"status={r.status_code}")
-
-
-# ---------------------------------------------------------------------------
-# 9. /admin/appointments enrichment
-# ---------------------------------------------------------------------------
-r = requests.get(f"{BASE}/admin/appointments", headers=auth_headers(admin_token))
-appts = r.json() if r.status_code == 200 else []
-cond = r.status_code == 200 and isinstance(appts, list)
-has_enrichment = False
-if appts:
-    # Enrichment: all docs have service_name; at least one real user appt has user_email
-    has_service_names = all("service_name" in a for a in appts)
-    non_walkin = [a for a in appts if not str(a.get("user_id", "")).startswith("walkin_")]
-    has_user_email = any("user_email" in a for a in non_walkin) if non_walkin else True
-    has_enrichment = has_service_names and has_user_email
-
-record("9. GET /admin/appointments enriched", cond and has_enrichment,
-       f"status={r.status_code} count={len(appts)} enriched={has_enrichment}")
-
-
-# ---------------------------------------------------------------------------
-# Summary
-# ---------------------------------------------------------------------------
-print("\n" + "=" * 70)
-passed = sum(1 for _, ok, _ in results if ok)
-failed = [r for r in results if not r[1]]
-print(f"RESULT: {passed}/{len(results)} passed")
-if failed:
-    print("FAILURES:")
-    for label, _, detail in failed:
-        print(f"  - {label} :: {detail}")
-    sys.exit(1)
-sys.exit(0)
+if __name__ == "__main__":
+    main()

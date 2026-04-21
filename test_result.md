@@ -299,6 +299,25 @@ test_plan:
 agent_communication:
   - agent: "testing"
     message: |
+      Admin analytics endpoints verified (review request, 2026-04-21):
+      /app/backend_test.py rewritten to target exactly the 3 items under review.
+      12/12 checks PASSED against the public preview URL.
+
+      1) GET /api/admin/clients/svc_demo_clinic/overview
+         - admin token -> 200 with required shape {service, owner, totals:{appointments,done,cancelled,unique_customers,live_queue}, today:{booked,done,cancelled}}.
+           Sample: totals={appointments:26, done:4, cancelled:5, unique_customers:22, live_queue:0}; owner_email=doctor@queuelive.com.
+         - invalid service_id -> 404 {"detail":"Service not found"}.
+         - non-admin token -> 403 {"detail":"Admin only"}.
+      2) GET /api/admin/clients/svc_demo_clinic/timeline?days=N
+         - days=30 -> 200 array len=30, entries {date, booked, done, cancelled}, sorted oldest->newest (2026-03-23 .. 2026-04-21).
+         - days=7 -> len=7. days=300 -> clamped to len=180. non-admin -> 403.
+      3) GET /api/admin/appointments filters
+         - ?date_from=2026-04-01&date_to=2026-04-30 -> 200, 23 items all with scheduled_date within range.
+         - ?user_id=<demo customer> -> 200, 23 items all matching that user_id.
+         - ?limit=5 -> 200, exactly 5 items returned.
+      No backend code changes were made.
+  - agent: "testing"
+    message: |
       Admin & auth endpoints test run: 28/29 PASS. One critical failure — /api/auth/change-password
       returns 400 instead of 401 for a wrong current password. server.py has TWO duplicate route
       declarations at lines ~320 and ~880. FastAPI uses the first, which raises 400 for wrong

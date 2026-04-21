@@ -56,36 +56,56 @@ export default function AdminDashboard() {
         </View>
 
         <View style={styles.kpiRow}>
-          <View style={styles.kpi}><Text style={styles.kpiNum}>{stats?.users.customers ?? 0}</Text><Text style={styles.kpiLabel}>CUSTOMERS</Text></View>
-          <View style={[styles.kpi, { backgroundColor: '#E0F7E9' }]}><Text style={[styles.kpiNum, { color: '#1F6B3A' }]}>{stats?.users.clients ?? 0}</Text><Text style={styles.kpiLabel}>CLIENTS</Text></View>
-          <View style={[styles.kpi, { backgroundColor: '#FFF3D6' }]}><Text style={[styles.kpiNum, { color: '#8B6B00' }]}>{stats?.services ?? 0}</Text><Text style={styles.kpiLabel}>SERVICES</Text></View>
+          <TouchableOpacity style={styles.kpi} onPress={() => router.push('/admin/stats/customers')} testID="kpi-customers">
+            <Text style={styles.kpiNum}>{stats?.users.customers ?? 0}</Text>
+            <Text style={styles.kpiLabel}>CUSTOMERS</Text>
+            <Ionicons name="chevron-forward" size={12} color={COLORS.textMuted} style={styles.kpiArrow} />
+          </TouchableOpacity>
+          <TouchableOpacity style={[styles.kpi, { backgroundColor: '#E0F7E9' }]} onPress={() => router.push('/admin/stats/clients')} testID="kpi-clients">
+            <Text style={[styles.kpiNum, { color: '#1F6B3A' }]}>{stats?.users.clients ?? 0}</Text>
+            <Text style={styles.kpiLabel}>CLIENTS</Text>
+            <Ionicons name="chevron-forward" size={12} color={COLORS.textMuted} style={styles.kpiArrow} />
+          </TouchableOpacity>
+          <TouchableOpacity style={[styles.kpi, { backgroundColor: '#FFF3D6' }]} onPress={() => router.push('/admin/stats/services')} testID="kpi-services">
+            <Text style={[styles.kpiNum, { color: '#8B6B00' }]}>{stats?.services ?? 0}</Text>
+            <Text style={styles.kpiLabel}>SERVICES</Text>
+            <Ionicons name="chevron-forward" size={12} color={COLORS.textMuted} style={styles.kpiArrow} />
+          </TouchableOpacity>
         </View>
 
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Today</Text>
+        <TouchableOpacity style={styles.card} onPress={() => router.push('/admin/stats/today')} testID="today-card">
+          <View style={styles.rowBetween}>
+            <Text style={styles.cardTitle}>Today</Text>
+            <Ionicons name="chevron-forward" size={14} color={COLORS.textMuted} />
+          </View>
           <View style={styles.miniRow}>
             <View style={styles.mini}><Text style={styles.miniNum}>{stats?.appointments.today ?? 0}</Text><Text style={styles.miniLabel}>Booked</Text></View>
             <View style={styles.mini}><Text style={[styles.miniNum, { color: '#1F6B3A' }]}>{stats?.appointments.today_done ?? 0}</Text><Text style={styles.miniLabel}>Completed</Text></View>
             <View style={styles.mini}><Text style={[styles.miniNum, { color: COLORS.statusDelayed }]}>{stats?.appointments.today_cancelled ?? 0}</Text><Text style={styles.miniLabel}>Cancelled</Text></View>
           </View>
-        </View>
+        </TouchableOpacity>
 
         <View style={styles.card}>
           <Text style={styles.cardTitle}>Top Clients</Text>
           <Text style={styles.cardSub}>By total appointments</Text>
           {stats?.top_clients.length ? stats.top_clients.map((c, i) => (
-            <View key={c.service_id} style={styles.row}>
+            <TouchableOpacity key={c.service_id} style={styles.row} onPress={() => router.push(`/admin/client/${c.service_id}`)} testID={`top-client-${i}`}>
               <View style={styles.rank}><Text style={styles.rankText}>#{i + 1}</Text></View>
               <View style={{ flex: 1 }}>
                 <Text style={styles.rowTitle}>{c.name}</Text>
                 <Text style={styles.rowSub}>{c.category}</Text>
               </View>
               <Text style={styles.count}>{c.count}</Text>
-            </View>
+              <Ionicons name="chevron-forward" size={16} color={COLORS.textMuted} />
+            </TouchableOpacity>
           )) : <Text style={styles.empty}>No appointments yet.</Text>}
         </View>
 
         <View style={styles.quickRow}>
+          <TouchableOpacity style={styles.quick} onPress={() => router.push('/admin/stats/appointments')} testID="quick-appts">
+            <Ionicons name="calendar-outline" size={22} color={COLORS.accent} />
+            <Text style={styles.quickText}>All appointments</Text>
+          </TouchableOpacity>
           <TouchableOpacity style={styles.quick} onPress={() => router.push('/admin/clients')}>
             <Ionicons name="briefcase-outline" size={22} color={COLORS.accent} />
             <Text style={styles.quickText}>Manage clients</Text>
@@ -118,13 +138,15 @@ const styles = StyleSheet.create({
   kpiRow: { flexDirection: 'row', gap: SPACING.sm },
   kpi: {
     flex: 1, padding: SPACING.md, borderRadius: RADIUS.card,
-    backgroundColor: '#DEE8FF', alignItems: 'center', gap: 4,
+    backgroundColor: '#DEE8FF', alignItems: 'center', gap: 4, position: 'relative',
   },
+  kpiArrow: { position: 'absolute', top: 6, right: 6 },
   kpiNum: { fontSize: 28, fontWeight: '800', color: '#1A3A8C' },
   kpiLabel: { fontSize: 10, letterSpacing: 1.2, color: COLORS.textMuted, fontWeight: '700' },
   card: { backgroundColor: COLORS.surface, padding: SPACING.md, borderRadius: RADIUS.card, borderWidth: 1, borderColor: COLORS.border, gap: SPACING.sm },
   cardTitle: { fontSize: 16, fontWeight: '700', color: COLORS.primary },
   cardSub: { fontSize: 11, color: COLORS.textMuted, marginTop: -4 },
+  rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   miniRow: { flexDirection: 'row', gap: SPACING.sm },
   mini: { flex: 1, padding: SPACING.sm, backgroundColor: COLORS.surfaceMuted, borderRadius: RADIUS.input, alignItems: 'center', gap: 2 },
   miniNum: { fontSize: 22, fontWeight: '700', color: COLORS.primary },

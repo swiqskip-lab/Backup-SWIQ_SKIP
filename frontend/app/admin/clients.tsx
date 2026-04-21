@@ -2,7 +2,7 @@ import React, { useCallback, useState } from 'react';
 import { View, Text, StyleSheet, FlatList, TouchableOpacity, TextInput, Alert, ActivityIndicator, RefreshControl } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { useFocusEffect } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { apiRequest, useAuth } from '../../auth';
 import { COLORS, SPACING, RADIUS } from '../../theme';
 import UserEditorModal, { AdminUserRecord } from '../../components/UserEditorModal';
@@ -13,6 +13,7 @@ export default function AdminClientsScreen() {
 
 export function UserListScreen({ role, headerTitle, headerSub, createLabel }: { role: 'customer' | 'staff'; headerTitle: string; headerSub: string; createLabel: string }) {
   const { token } = useAuth();
+  const router = useRouter();
   const [users, setUsers] = useState<AdminUserRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -93,7 +94,12 @@ export function UserListScreen({ role, headerTitle, headerSub, createLabel }: { 
           ListEmptyComponent={<Text style={styles.empty}>No {role === 'staff' ? 'clients' : 'customers'} found.</Text>}
           renderItem={({ item }) => (
             <View style={styles.card}>
-              <View style={{ flex: 1, gap: 3 }}>
+              <TouchableOpacity
+                style={{ flex: 1, gap: 3 }}
+                onPress={() => role === 'staff' && item.service_id ? router.push(`/admin/client/${item.service_id}`) : null}
+                activeOpacity={role === 'staff' ? 0.6 : 1}
+                testID={`admin-open-client-${item.user_id}`}
+              >
                 <Text style={styles.name}>{item.name}</Text>
                 <Text style={styles.meta}>{item.email}</Text>
                 {item.phone ? <Text style={styles.meta}>📞 {item.phone}</Text> : null}
@@ -102,8 +108,8 @@ export function UserListScreen({ role, headerTitle, headerSub, createLabel }: { 
                     🏢 {(item as any).service_name} · {(item as any).service_category}
                   </Text>
                 ) : null}
-                <Text style={styles.count}>{item.appointment_count ?? 0} appointment(s)</Text>
-              </View>
+                <Text style={styles.count}>{item.appointment_count ?? 0} appointment(s){role === 'staff' ? ' · Tap to open' : ''}</Text>
+              </TouchableOpacity>
               <View style={{ flexDirection: 'row', gap: 6 }}>
                 <TouchableOpacity
                   style={styles.iconBtn}

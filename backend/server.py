@@ -1048,15 +1048,24 @@ async def admin_delete_user(user_id: str, user: User = Depends(require_admin)):
 
 @api_router.get("/admin/appointments")
 async def admin_list_appointments(status: Optional[str] = None, service_id: Optional[str] = None,
-                                 date: Optional[str] = None, user: User = Depends(require_admin)):
+                                 date: Optional[str] = None, date_from: Optional[str] = None,
+                                 date_to: Optional[str] = None, user_id: Optional[str] = None,
+                                 limit: int = 500, user: User = Depends(require_admin)):
     filt: Dict = {}
     if status:
         filt["status"] = status
     if service_id:
         filt["service_id"] = service_id
+    if user_id:
+        filt["user_id"] = user_id
     if date:
         filt["scheduled_date"] = date
-    docs = await db.appointments.find(filt, {"_id": 0}).sort("created_at", -1).limit(500).to_list(500)
+    elif date_from or date_to:
+        rng: Dict = {}
+        if date_from: rng["$gte"] = date_from
+        if date_to: rng["$lte"] = date_to
+        filt["scheduled_date"] = rng
+    docs = await db.appointments.find(filt, {"_id": 0}).sort("created_at", -1).limit(min(limit, 1000)).to_list(min(limit, 1000))
     # Enrich with service name + user name
     for a in docs:
         svc = await db.services.find_one({"service_id": a["service_id"]}, {"_id": 0, "name": 1, "category": 1})
@@ -1069,6 +1078,64 @@ async def admin_list_appointments(status: Optional[str] = None, service_id: Opti
                 a["user_email"] = u.get("email")
                 a["user_phone"] = u.get("phone")
     return docs
+
+
+@api_router.get("/admin/clients/{service_id}/overview")
+async def admin_client_overview(service_id: str, user: User = Depends(require_admin)):
+    """Rich overview of one client: service meta + all-time + today stats + pending queue."""
+    svc = await db.services.find_one({"service_id": service_id}, {"_id": 0})
+    if not svc:
+        raise HTTPException(404, "Service not found")
+    owner = await db.users.find_one({"service_id": service_id, "role": "staff"}, {"_id": 0, "password": 0})
+    total_appts = await db.appointments.count_documents({"service_id": service_id})
+    total_done = await db.appointments.count_documents({"service_id": service_id, "status": "done"})
+    total_cancel = await db.appointments.count_documents({"service_id": service_id, "status": "cancelled"})
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    today_appts = await db.appointments.count_documents({"service_id": service_id, "scheduled_date": today})
+    today_done = await db.appointments.count_documents({"service_id": service_id, "scheduled_date": today, "status": "done"})
+    today_cancel = await db.appointments.count_documents({"service_id": service_id, "scheduled_date": today, "status": "cancelled"})
+    live_queue = await db.appointments.count_documents({"service_id": service_id, "status": {"$in": ["waiting", "serving"]}})
+    # Unique customers
+    uniq = await db.appointments.distinct("user_id", {"service_id": service_id})
+    return {
+        "service": svc,
+        "owner": owner,
+        "totals": {"appointments": total_appts, "done": total_done, "cancelled": total_cancel, "unique_customers": len(uniq), "live_queue": live_queue},
+        "today": {"booked": today_appts, "done": today_done, "cancelled": today_cancel},
+    }
+
+
+@api_router.get("/admin/clients/{service_id}/timeline")
+async def admin_client_timeline(service_id: str, days: int = 30, user: User = Depends(require_admin)):
+    """Daily timeline for a client for the last N days (default 30).
+    Returns [{date, booked, done, cancelled}]."""
+    svc = await db.services.find_one({"service_id": service_id}, {"_id": 0})
+    if not svc:
+        raise HTTPException(404, "Service not found")
+    days = max(1, min(days, 180))
+    today = datetime.now(timezone.utc).date()
+    dates = [(today - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(days - 1, -1, -1)]
+    # Aggregate in one pipeline
+    pipeline = [
+        {"$match": {"service_id": service_id, "scheduled_date": {"$in": dates}}},
+        {"$group": {
+            "_id": {"date": "$scheduled_date", "status": "$status"},
+            "count": {"$sum": 1},
+        }},
+    ]
+    raw = await db.appointments.aggregate(pipeline).to_list(1000)
+    buckets: Dict[str, Dict[str, int]] = {d: {"booked": 0, "done": 0, "cancelled": 0} for d in dates}
+    for row in raw:
+        d = row["_id"]["date"]
+        st = row["_id"]["status"]
+        if d not in buckets:
+            continue
+        buckets[d]["booked"] += row["count"]
+        if st == "done":
+            buckets[d]["done"] += row["count"]
+        if st == "cancelled":
+            buckets[d]["cancelled"] += row["count"]
+    return [{"date": d, **buckets[d]} for d in dates]
 
 
 # Admin CRUD on categories (affects what clients see in Edit Profile)

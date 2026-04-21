@@ -21,7 +21,7 @@ import { apiRequest, useAuth } from '../auth';
 import { COLORS, SPACING, RADIUS } from '../theme';
 import TimePickerField from '../components/TimePickerField';
 
-const CATEGORIES = ['clinic', 'salon', 'generic'];
+const CATEGORIES_FALLBACK = ['clinic', 'salon', 'generic'];
 
 export default function EditProfile() {
   const { user, token } = useAuth();
@@ -41,12 +41,23 @@ export default function EditProfile() {
   const [selectedSvc, setSelectedSvc] = useState<string | null>(null);
   const [svc, setSvc] = useState<any | null>(null);
   const [loadingSvc, setLoadingSvc] = useState(isStaff);
+  const [categories, setCategories] = useState<Array<{ slug: string; label: string; icon: string }>>(CATEGORIES_FALLBACK.map((s) => ({ slug: s, label: s.charAt(0).toUpperCase() + s.slice(1), icon: 'apps-outline' })));
 
   // Password
   const [pwdModal, setPwdModal] = useState(false);
   const [curPwd, setCurPwd] = useState('');
   const [newPwd, setNewPwd] = useState('');
   const [pwdSaving, setPwdSaving] = useState(false);
+
+  useEffect(() => {
+    // Load categories for any staff/admin using this page
+    (async () => {
+      try {
+        const cats = await apiRequest('/categories', { method: 'GET' }, token);
+        if (Array.isArray(cats) && cats.length > 0) setCategories(cats);
+      } catch {}
+    })();
+  }, [token]);
 
   useEffect(() => {
     if (!isStaff) return;
@@ -253,14 +264,14 @@ export default function EditProfile() {
 
                 <Text style={styles.label}>CATEGORY</Text>
                 <View style={styles.catRow}>
-                  {CATEGORIES.map((c) => (
+                  {categories.map((c) => (
                     <TouchableOpacity
-                      key={c}
-                      testID={`edit-profile-cat-${c}`}
-                      onPress={() => updateSvc({ category: c })}
-                      style={[styles.catPill, svc.category === c && styles.catPillActive]}
+                      key={c.slug}
+                      testID={`edit-profile-cat-${c.slug}`}
+                      onPress={() => updateSvc({ category: c.slug })}
+                      style={[styles.catPill, svc.category === c.slug && styles.catPillActive]}
                     >
-                      <Text style={[styles.catPillText, svc.category === c && { color: '#fff' }]}>{c}</Text>
+                      <Text style={[styles.catPillText, svc.category === c.slug && { color: '#fff' }]}>{c.label}</Text>
                     </TouchableOpacity>
                   ))}
                 </View>

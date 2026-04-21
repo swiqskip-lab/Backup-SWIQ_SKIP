@@ -43,7 +43,10 @@ export default function Register() {
     }
   };
 
-  const roles: Role[] = ['customer', 'staff', 'admin'];
+  const roles: Array<{ value: Role; label: string; hint: string }> = [
+    { value: 'customer', label: 'Customer', hint: 'Book & join queues' },
+    { value: 'staff', label: 'Client', hint: 'Provide service, manage queue' },
+  ];
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -96,13 +99,16 @@ export default function Register() {
             <View style={styles.roleRow}>
               {roles.map((r) => (
                 <TouchableOpacity
-                  key={r}
-                  testID={`register-role-${r}`}
-                  onPress={() => setRole(r)}
-                  style={[styles.rolePill, role === r && styles.rolePillActive]}
+                  key={r.value}
+                  testID={`register-role-${r.value}`}
+                  onPress={() => setRole(r.value)}
+                  style={[styles.rolePill, role === r.value && styles.rolePillActive]}
                 >
-                  <Text style={[styles.rolePillText, role === r && styles.rolePillTextActive]}>
-                    {r}
+                  <Text style={[styles.rolePillText, role === r.value && styles.rolePillTextActive]}>
+                    {r.label}
+                  </Text>
+                  <Text style={[styles.rolePillHint, role === r.value && { color: 'rgba(255,255,255,0.85)' }]}>
+                    {r.hint}
                   </Text>
                 </TouchableOpacity>
               ))}
@@ -175,7 +181,8 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.surfaceMuted,
   },
   rolePillActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
-  rolePillText: { color: COLORS.textMuted, textTransform: 'capitalize', fontSize: 13 },
+  rolePillText: { color: COLORS.primary, textTransform: 'capitalize', fontSize: 14, fontWeight: '700' },
+  rolePillHint: { color: COLORS.textMuted, fontSize: 10, marginTop: 2, textAlign: 'center' },
   rolePillTextActive: { color: '#fff' },
   primaryBtn: {
     backgroundColor: COLORS.primary,

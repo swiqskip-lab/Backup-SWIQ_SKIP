@@ -12,17 +12,32 @@ function AuthGate({ children }: { children: React.ReactNode }) {
 
   React.useEffect(() => {
     if (loading) return;
-    const inAuthGroup = segments[0] === 'login' || segments[0] === 'register';
-    const onSplash = segments[0] === 'splash';
-    if (onSplash) return; // splash manages its own navigation
+    const top = segments[0] as string | undefined;
+    const inAuthGroup = top === 'login' || top === 'register';
+    const onSplash = top === 'splash';
+    if (onSplash) return;
+
     if (!user && !inAuthGroup) {
       router.replace('/login');
-    } else if (user && inAuthGroup) {
-      router.replace('/(tabs)');
+      return;
+    }
+    if (user && inAuthGroup) {
+      // Post-auth landing depends on role
+      if (user.role === 'admin') router.replace('/admin');
+      else if (user.role === 'staff') router.replace('/staff');
+      else router.replace('/(tabs)');
+      return;
+    }
+    // If an admin somehow lands on customer tabs, push them to admin
+    if (user && user.role === 'admin' && top === '(tabs)') {
+      router.replace('/admin');
+    }
+    // If a customer lands on /admin, kick them back
+    if (user && user.role !== 'admin' && top === 'admin') {
+      router.replace(user.role === 'staff' ? '/staff' : '/(tabs)');
     }
   }, [user, loading, segments]);
 
-  // Splash has its own background; don't show the loader overlay while on splash
   if (loading && segments[0] !== 'splash') {
     return (
       <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.background }}>
@@ -41,6 +56,7 @@ export default function RootLayout() {
           <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: COLORS.background } }}>
             <Stack.Screen name="splash" options={{ animation: 'fade' }} />
             <Stack.Screen name="(tabs)" />
+            <Stack.Screen name="admin" />
             <Stack.Screen name="login" />
             <Stack.Screen name="register" />
             <Stack.Screen name="service/[id]" options={{ presentation: 'card' }} />

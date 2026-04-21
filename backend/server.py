@@ -274,8 +274,10 @@ async def register(body: RegisterIn):
     existing = await db.users.find_one({"email": body.email.lower()})
     if existing:
         raise HTTPException(400, "Email already registered")
-    if body.role not in ("customer", "staff", "admin"):
-        raise HTTPException(400, "Invalid role")
+    if body.role not in ("customer", "staff"):
+        # Admin role can NEVER be created via public registration.
+        # Only one seeded admin exists, managed via /admin endpoints.
+        raise HTTPException(403, "Admin accounts cannot be self-registered")
     user_id = f"user_{uuid.uuid4().hex[:12]}"
     doc = {
         "user_id": user_id,
@@ -846,6 +848,269 @@ async def seed():
             })
     return {"ok": True, "seeded": True}
 
+
+# ============ CATEGORIES ============
+DEFAULT_CATEGORIES = [
+    {"slug": "clinic", "label": "Clinic / Doctor", "icon": "medkit-outline"},
+    {"slug": "salon", "label": "Salon / Beauty", "icon": "cut-outline"},
+    {"slug": "dental", "label": "Dental", "icon": "happy-outline"},
+    {"slug": "government", "label": "Government Office", "icon": "business-outline"},
+    {"slug": "bank", "label": "Bank / Finance", "icon": "card-outline"},
+    {"slug": "restaurant", "label": "Restaurant / Cafe", "icon": "restaurant-outline"},
+    {"slug": "other", "label": "Other", "icon": "apps-outline"},
+]
+
+async def ensure_categories_seeded():
+    count = await db.categories.count_documents({})
+    if count == 0:
+        for c in DEFAULT_CATEGORIES:
+            await db.categories.insert_one({**c, "created_at": datetime.now(timezone.utc)})
+
+@api_router.get("/categories")
+async def list_categories(user: User = Depends(get_current_user)):
+    cats = await db.categories.find({}, {"_id": 0}).sort("label", 1).to_list(200)
+    return cats
+
+
+# ============ CHANGE PASSWORD (any authed user, incl. admin) ============
+class ChangePasswordIn(BaseModel):
+    current_password: str
+    new_password: str
+
+@api_router.post("/auth/change-password")
+async def change_password(body: ChangePasswordIn, user: User = Depends(get_current_user)):
+    if len(body.new_password) < 6:
+        raise HTTPException(400, "New password must be at least 6 characters")
+    doc = await db.users.find_one({"user_id": user.user_id})
+    if not doc or not verify_password(body.current_password, doc.get("password", "")):
+        raise HTTPException(401, "Current password is incorrect")
+    await db.users.update_one(
+        {"user_id": user.user_id},
+        {"$set": {"password": hash_password(body.new_password)}}
+    )
+    return {"ok": True}
+
+
+# ============ ADMIN ENDPOINTS ============
+class AdminCreateUserIn(BaseModel):
+    email: EmailStr
+    password: str
+    name: str
+    role: str  # customer | staff  (admin can only be seeded)
+    service_id: Optional[str] = None
+    phone: str = ""
+    address: str = ""
+
+class AdminUpdateUserIn(BaseModel):
+    name: Optional[str] = None
+    email: Optional[EmailStr] = None
+    role: Optional[str] = None
+    service_id: Optional[str] = None
+    phone: Optional[str] = None
+    address: Optional[str] = None
+    photo: Optional[str] = None
+
+class AdminSetPasswordIn(BaseModel):
+    new_password: str
+
+class CategoryIn(BaseModel):
+    slug: str
+    label: str
+    icon: str = "apps-outline"
+
+
+@api_router.get("/admin/stats")
+async def admin_stats(user: User = Depends(require_admin)):
+    total_customers = await db.users.count_documents({"role": "customer"})
+    total_clients = await db.users.count_documents({"role": "staff"})
+    total_admins = await db.users.count_documents({"role": "admin"})
+    total_services = await db.services.count_documents({})
+    total_appointments = await db.appointments.count_documents({})
+
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    today_appts = await db.appointments.count_documents({"scheduled_date": today})
+    today_done = await db.appointments.count_documents({"scheduled_date": today, "status": "done"})
+    today_cancel = await db.appointments.count_documents({"scheduled_date": today, "status": "cancelled"})
+
+    # Top clients by total appointments
+    pipeline = [
+        {"$group": {"_id": "$service_id", "count": {"$sum": 1}}},
+        {"$sort": {"count": -1}},
+        {"$limit": 5},
+    ]
+    top_raw = await db.appointments.aggregate(pipeline).to_list(5)
+    top_clients = []
+    for row in top_raw:
+        svc = await db.services.find_one({"service_id": row["_id"]}, {"_id": 0, "name": 1, "category": 1})
+        top_clients.append({
+            "service_id": row["_id"],
+            "name": svc.get("name") if svc else "Unknown",
+            "category": svc.get("category") if svc else "",
+            "count": row["count"],
+        })
+
+    return {
+        "users": {"customers": total_customers, "clients": total_clients, "admins": total_admins},
+        "services": total_services,
+        "appointments": {"total": total_appointments, "today": today_appts, "today_done": today_done, "today_cancelled": today_cancel},
+        "top_clients": top_clients,
+    }
+
+
+@api_router.get("/admin/users")
+async def admin_list_users(role: Optional[str] = None, q: Optional[str] = None,
+                          user: User = Depends(require_admin)):
+    filt: Dict = {}
+    if role:
+        filt["role"] = role
+    if q:
+        filt["$or"] = [
+            {"email": {"$regex": q, "$options": "i"}},
+            {"name": {"$regex": q, "$options": "i"}},
+            {"phone": {"$regex": q, "$options": "i"}},
+        ]
+    docs = await db.users.find(filt, {"_id": 0, "password": 0}).sort("created_at", -1).to_list(1000)
+    # Attach appointment counts + linked service name when present
+    for d in docs:
+        d["appointment_count"] = await db.appointments.count_documents({"user_id": d["user_id"]})
+        if d.get("service_id"):
+            svc = await db.services.find_one({"service_id": d["service_id"]}, {"_id": 0, "name": 1, "category": 1})
+            d["service_name"] = svc.get("name") if svc else None
+            d["service_category"] = svc.get("category") if svc else None
+    return docs
+
+
+@api_router.post("/admin/users")
+async def admin_create_user(body: AdminCreateUserIn, user: User = Depends(require_admin)):
+    if body.role not in ("customer", "staff"):
+        raise HTTPException(400, "Admin can create only customer or staff roles")
+    if len(body.password) < 6:
+        raise HTTPException(400, "Password must be at least 6 characters")
+    existing = await db.users.find_one({"email": body.email.lower()})
+    if existing:
+        raise HTTPException(400, "Email already registered")
+    user_id = f"user_{uuid.uuid4().hex[:12]}"
+    doc = {
+        "user_id": user_id,
+        "email": body.email.lower(),
+        "name": body.name,
+        "role": body.role,
+        "service_id": body.service_id,
+        "phone": body.phone,
+        "address": body.address,
+        "photo": "",
+        "password": hash_password(body.password),
+        "created_at": datetime.now(timezone.utc),
+    }
+    await db.users.insert_one(doc)
+    doc.pop("password", None)
+    doc.pop("_id", None)
+    return doc
+
+
+@api_router.patch("/admin/users/{user_id}")
+async def admin_update_user(user_id: str, body: AdminUpdateUserIn, user: User = Depends(require_admin)):
+    target = await db.users.find_one({"user_id": user_id})
+    if not target:
+        raise HTTPException(404, "User not found")
+    # Never allow elevating/demoting admins via this endpoint, nor changing another admin.
+    if target["role"] == "admin" and user.user_id != user_id:
+        raise HTTPException(403, "Cannot modify another admin")
+    updates: Dict = {k: v for k, v in body.dict(exclude_unset=True).items() if v is not None}
+    if "role" in updates and updates["role"] not in ("customer", "staff"):
+        raise HTTPException(400, "Role must be customer or staff")
+    if "email" in updates:
+        updates["email"] = updates["email"].lower()
+        clash = await db.users.find_one({"email": updates["email"], "user_id": {"$ne": user_id}})
+        if clash:
+            raise HTTPException(400, "Email already in use")
+    if updates:
+        await db.users.update_one({"user_id": user_id}, {"$set": updates})
+    doc = await db.users.find_one({"user_id": user_id}, {"_id": 0, "password": 0})
+    return doc
+
+
+@api_router.post("/admin/users/{user_id}/set-password")
+async def admin_set_password(user_id: str, body: AdminSetPasswordIn, user: User = Depends(require_admin)):
+    if len(body.new_password) < 6:
+        raise HTTPException(400, "Password must be at least 6 characters")
+    target = await db.users.find_one({"user_id": user_id})
+    if not target:
+        raise HTTPException(404, "User not found")
+    if target["role"] == "admin" and user.user_id != user_id:
+        raise HTTPException(403, "Cannot reset password of another admin")
+    await db.users.update_one({"user_id": user_id}, {"$set": {"password": hash_password(body.new_password)}})
+    return {"ok": True}
+
+
+@api_router.delete("/admin/users/{user_id}")
+async def admin_delete_user(user_id: str, user: User = Depends(require_admin)):
+    target = await db.users.find_one({"user_id": user_id})
+    if not target:
+        raise HTTPException(404, "User not found")
+    if target["role"] == "admin":
+        raise HTTPException(403, "Admin accounts cannot be deleted")
+    await db.users.delete_one({"user_id": user_id})
+    # Cancel active appointments for this user
+    await db.appointments.update_many(
+        {"user_id": user_id, "status": {"$in": ["waiting", "serving"]}},
+        {"$set": {"status": "cancelled", "cancellation_reason": "Account removed by admin"}},
+    )
+    return {"ok": True}
+
+
+@api_router.get("/admin/appointments")
+async def admin_list_appointments(status: Optional[str] = None, service_id: Optional[str] = None,
+                                 date: Optional[str] = None, user: User = Depends(require_admin)):
+    filt: Dict = {}
+    if status:
+        filt["status"] = status
+    if service_id:
+        filt["service_id"] = service_id
+    if date:
+        filt["scheduled_date"] = date
+    docs = await db.appointments.find(filt, {"_id": 0}).sort("created_at", -1).limit(500).to_list(500)
+    # Enrich with service name + user name
+    for a in docs:
+        svc = await db.services.find_one({"service_id": a["service_id"]}, {"_id": 0, "name": 1, "category": 1})
+        a["service_name"] = svc.get("name") if svc else "Unknown"
+        a["service_category"] = svc.get("category") if svc else ""
+        if a.get("user_id") and not str(a["user_id"]).startswith("walkin_"):
+            u = await db.users.find_one({"user_id": a["user_id"]}, {"_id": 0, "name": 1, "email": 1, "phone": 1})
+            if u:
+                a["user_name"] = u.get("name")
+                a["user_email"] = u.get("email")
+                a["user_phone"] = u.get("phone")
+    return docs
+
+
+# Admin CRUD on categories (affects what clients see in Edit Profile)
+@api_router.post("/admin/categories")
+async def admin_create_category(body: CategoryIn, user: User = Depends(require_admin)):
+    slug = body.slug.lower().strip()
+    if not slug:
+        raise HTTPException(400, "slug required")
+    existing = await db.categories.find_one({"slug": slug})
+    if existing:
+        raise HTTPException(400, "Category already exists")
+    doc = {"slug": slug, "label": body.label, "icon": body.icon, "created_at": datetime.now(timezone.utc)}
+    await db.categories.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@api_router.delete("/admin/categories/{slug}")
+async def admin_delete_category(slug: str, user: User = Depends(require_admin)):
+    # Prevent deleting categories that are in use
+    in_use = await db.services.count_documents({"category": slug})
+    if in_use > 0:
+        raise HTTPException(400, f"Cannot delete — {in_use} client(s) still use this category")
+    res = await db.categories.delete_one({"slug": slug})
+    if res.deleted_count == 0:
+        raise HTTPException(404, "Category not found")
+    return {"ok": True}
+
+
 @api_router.get("/")
 async def root():
     return {"app": "QueueLive API", "status": "running"}
@@ -868,6 +1133,7 @@ async def on_startup():
     # Auto-seed demo data on startup
     try:
         await seed()
+        await ensure_categories_seeded()
         logger.info("Demo data seeded")
     except Exception as e:
         logger.error(f"Seed error: {e}")

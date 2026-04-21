@@ -110,6 +110,49 @@ user_problem_statement: |
   - Use AM/PM format everywhere time is shown
 
 backend:
+  - task: "Admin & auth endpoints (registration lock, change-password, admin CRUD, categories, appointments)"
+    implemented: true
+    working: false
+    file: "/app/backend/server.py"
+    stuck_count: 1
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: false
+        agent: "testing"
+        comment: |
+          Ran /app/backend_test.py against the public preview URL. 28/29 checks PASS. Only one FAILURE:
+
+          [FAIL] 3a. POST /api/auth/change-password with wrong current password returns 400 (`{"detail":"Current password is incorrect"}`) instead of 401 as specified in the review request.
+
+          ROOT CAUSE: server.py declares two routes with the same path/method:
+            * lines 320-331: `@api_router.post("/auth/change-password")` + `PasswordChangeIn`
+              - wrong current pw  -> raises HTTPException(400)
+              - short password    -> raises HTTPException(400)
+            * lines 880-891 (newer): `@api_router.post("/auth/change-password")` + `ChangePasswordIn`
+              - wrong current pw  -> raises HTTPException(401)   <-- the intended spec
+              - short password    -> raises HTTPException(400)
+          FastAPI / Starlette uses the FIRST registered route on path collision, so the second
+          definition is dead code and the endpoint still returns 400 on invalid current password.
+
+          FIX OPTIONS (main agent):
+            a) Delete the first duplicate block (lines ~320-331) and keep the newer one.
+            b) Change the first endpoint to return 401 on wrong current password.
+          No backend code was modified by the testing agent.
+
+          EVERYTHING ELSE PASSED:
+            1 admin self-register blocked (403)
+            2 customer self-register (200)
+            3b/c/d/e change-password short->400, valid->200, login with new pw ok, change back ok
+            4a/b admin-only guard on /admin/stats
+            5 /admin/stats payload has users.customers/clients/admins, services, appointments.total/today, top_clients[]
+            6a/b/c /admin/users listing (>=4, no password field, appointment_count), ?role=customer filter, ?q=demo match
+            7a-g admin create (no password in response), admin role blocked (400), PATCH name/phone,
+                 set-password + login with new pw, DELETE normal user (200), DELETE admin (403)
+            8a-e categories list has 7 defaults, create pharmacy, duplicate->400, delete clinic->400 (in-use guard),
+                 delete pharmacy->200
+            9 /admin/appointments enriched with service_name and user_email (56 records)
+
   - task: "walk-in + reschedule endpoints (regression)"
     implemented: true
     working: true
@@ -254,6 +297,16 @@ test_plan:
   test_priority: "high_first"
 
 agent_communication:
+  - agent: "testing"
+    message: |
+      Admin & auth endpoints test run: 28/29 PASS. One critical failure — /api/auth/change-password
+      returns 400 instead of 401 for a wrong current password. server.py has TWO duplicate route
+      declarations at lines ~320 and ~880. FastAPI uses the first, which raises 400 for wrong
+      current pw. Fix: delete the older block (lines 320-331) or raise 401 there. All other cases
+      in the review request (admin register lock, customer register, short-pw 400, valid change,
+      admin-only guard, stats payload shape, /admin/users list + filters, admin CRUD + set-password
+      + admin-deletion guard, categories CRUD incl. in-use guard, /admin/appointments enrichment)
+      passed. No backend code was modified.
   - agent: "main"
     message: |
       Finished time/date UX polish across the whole app. Please regression-test backend only:

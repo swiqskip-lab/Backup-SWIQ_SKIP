@@ -1485,7 +1485,18 @@ async def subscribe(body: SubscribeIn, user: User = Depends(get_current_user)):
             raise HTTPException(400, "Promo code limit reached")
     amount = compute_final_price(cfg, body.plan, promo)
     now = datetime.now(timezone.utc)
-    expires = now + timedelta(days=PLAN_DAYS[body.plan])
+    # If user is already active, stack new period onto remaining time instead of resetting
+    existing = await db.subscriptions.find_one({"user_id": user.user_id}, {"_id": 0})
+    base_start = now
+    if existing and existing.get("status") == "active" and existing.get("expires_at"):
+        cur_exp = existing["expires_at"]
+        if isinstance(cur_exp, str):
+            cur_exp = datetime.fromisoformat(cur_exp.replace("Z", "+00:00"))
+        if cur_exp.tzinfo is None:
+            cur_exp = cur_exp.replace(tzinfo=timezone.utc)
+        if cur_exp > now:
+            base_start = cur_exp
+    expires = base_start + timedelta(days=PLAN_DAYS[body.plan])
     payment = {
         "amount": amount,
         "plan": body.plan,

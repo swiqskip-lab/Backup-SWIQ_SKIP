@@ -118,6 +118,10 @@ export default function AdminDashboard() {
             <Ionicons name="grid-outline" size={22} color={COLORS.accent} />
             <Text style={styles.quickText}>Categories</Text>
           </TouchableOpacity>
+          <TouchableOpacity style={styles.quick} onPress={() => router.push('/admin/subscription')} testID="quick-subscription">
+            <Ionicons name="card-outline" size={22} color={COLORS.accent} />
+            <Text style={styles.quickText}>Subscriptions</Text>
+          </TouchableOpacity>
         </View>
 
         <Text style={styles.overall}>Total appointments across system: <Text style={styles.overallBold}>{stats?.appointments.total ?? 0}</Text></Text>

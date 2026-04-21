@@ -359,6 +359,8 @@ async def get_service_by_code(code: str):
 
 @api_router.get("/services/{service_id}", response_model=Service)
 async def get_service(service_id: str):
+    # Enforce subscription — if owner's sub/trial is expired, ensure service is closed
+    await enforce_client_access(service_id)
     doc = await db.services.find_one({"service_id": service_id}, {"_id": 0})
     if not doc:
         raise HTTPException(404, "Service not found")
@@ -1260,6 +1262,366 @@ async def admin_delete_category(slug: str, user: User = Depends(require_admin)):
     if res.deleted_count == 0:
         raise HTTPException(404, "Category not found")
     return {"ok": True}
+
+
+# ============ SUBSCRIPTION MODELS ============
+class PlanConfig(BaseModel):
+    price: float = 0
+    discount_pct: float = 0
+    enabled: bool = True
+
+class BankDetails(BaseModel):
+    account_holder: str = ""
+    account_number: str = ""
+    ifsc: str = ""
+    bank_name: str = ""
+    upi_id: str = ""
+
+class SubscriptionConfig(BaseModel):
+    enabled: bool = False  # Master toggle: when False, clients don't see subscription UI
+    plans: Dict[str, PlanConfig] = Field(default_factory=lambda: {
+        "monthly": PlanConfig(price=499, discount_pct=0, enabled=True),
+        "quarterly": PlanConfig(price=1299, discount_pct=10, enabled=True),
+        "yearly": PlanConfig(price=4999, discount_pct=20, enabled=True),
+    })
+    free_trial_days: int = 14
+    bank_details: BankDetails = Field(default_factory=BankDetails)
+    payment_mode: str = "mock"  # mock | razorpay
+    razorpay_key_id: str = ""
+
+class SubscriptionConfigIn(BaseModel):
+    enabled: Optional[bool] = None
+    plans: Optional[Dict[str, PlanConfig]] = None
+    free_trial_days: Optional[int] = None
+    bank_details: Optional[BankDetails] = None
+    payment_mode: Optional[str] = None
+    razorpay_key_id: Optional[str] = None
+
+class SubscribeIn(BaseModel):
+    plan: str  # monthly | quarterly | yearly
+    promo_code: Optional[str] = None
+
+class PromoCodeIn(BaseModel):
+    code: str
+    discount_pct: float
+    valid_until: Optional[str] = None
+    max_uses: int = 0  # 0 = unlimited
+
+# ============ SUBSCRIPTION HELPERS ============
+PLAN_DAYS = {"monthly": 30, "quarterly": 90, "yearly": 365}
+
+async def get_sub_config() -> Dict:
+    doc = await db.subscription_config.find_one({"_id": "singleton"})
+    if not doc:
+        default = SubscriptionConfig().dict()
+        default["_id"] = "singleton"
+        await db.subscription_config.insert_one(default)
+        doc = default
+    doc.pop("_id", None)
+    return doc
+
+async def ensure_trial_for_user(user_id: str) -> Dict:
+    """Create trial subscription for a staff user if none exists."""
+    existing = await db.subscriptions.find_one({"user_id": user_id}, {"_id": 0})
+    if existing:
+        return existing
+    cfg = await get_sub_config()
+    trial_days = int(cfg.get("free_trial_days", 14))
+    now = datetime.now(timezone.utc)
+    sub = {
+        "subscription_id": f"sub_{uuid.uuid4().hex[:10]}",
+        "user_id": user_id,
+        "service_id": None,
+        "status": "trial",
+        "plan": None,
+        "amount_paid": 0,
+        "promo_code": "",
+        "trial_ends_at": now + timedelta(days=trial_days),
+        "started_at": None,
+        "expires_at": None,
+        "last_payment": None,
+        "payment_history": [],
+        "created_at": now,
+        "updated_at": now,
+    }
+    await db.subscriptions.insert_one(sub)
+    sub.pop("_id", None)
+    return sub
+
+def _days_left(dt: Optional[datetime]) -> int:
+    if not dt:
+        return 0
+    if isinstance(dt, str):
+        try:
+            dt = datetime.fromisoformat(dt.replace("Z", "+00:00"))
+        except Exception:
+            return 0
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    delta = dt - datetime.now(timezone.utc)
+    return max(0, int(delta.total_seconds() // 86400))
+
+async def is_user_subscribed(user_id: str) -> bool:
+    """True if trial still running or subscription active."""
+    cfg = await get_sub_config()
+    if not cfg.get("enabled", False):
+        return True  # Subscription mode is OFF, all clients have full access
+    sub = await db.subscriptions.find_one({"user_id": user_id}, {"_id": 0})
+    if not sub:
+        return False
+    now = datetime.now(timezone.utc)
+    if sub["status"] == "active" and sub.get("expires_at"):
+        exp = sub["expires_at"]
+        if isinstance(exp, str):
+            exp = datetime.fromisoformat(exp.replace("Z", "+00:00"))
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+        return exp > now
+    if sub["status"] == "trial" and sub.get("trial_ends_at"):
+        exp = sub["trial_ends_at"]
+        if isinstance(exp, str):
+            exp = datetime.fromisoformat(exp.replace("Z", "+00:00"))
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+        return exp > now
+    return False
+
+async def enforce_client_access(service_id: str) -> None:
+    """If service's owner is not subscribed, mark service status=closed."""
+    svc = await db.services.find_one({"service_id": service_id}, {"_id": 0, "service_id": 1, "status": 1})
+    if not svc:
+        return
+    owner = await db.users.find_one({"service_id": service_id, "role": "staff"}, {"_id": 0, "user_id": 1})
+    if not owner:
+        return
+    ok = await is_user_subscribed(owner["user_id"])
+    if not ok and svc.get("status") != "closed":
+        await db.services.update_one({"service_id": service_id}, {"$set": {"status": "closed"}})
+
+def compute_final_price(cfg: Dict, plan: str, promo: Optional[Dict]) -> float:
+    plans = cfg.get("plans", {})
+    p = plans.get(plan)
+    if not p or not p.get("enabled", True):
+        raise HTTPException(400, "Plan not available")
+    base = float(p["price"])
+    disc = float(p.get("discount_pct") or 0)
+    price = base * (1 - disc / 100)
+    if promo and promo.get("enabled"):
+        price = price * (1 - float(promo.get("discount_pct") or 0) / 100)
+    return round(max(0.0, price), 2)
+
+# ============ SUBSCRIPTION ROUTES ============
+@api_router.get("/subscription/config")
+async def public_sub_config(user: User = Depends(get_current_user)):
+    """Clients / staff read subscription config. Hides razorpay secret."""
+    cfg = await get_sub_config()
+    cfg.pop("razorpay_key_id", None)  # only admin sees key id for now
+    return cfg
+
+@api_router.get("/subscription/mine")
+async def my_subscription(user: User = Depends(get_current_user)):
+    if user.role != "staff":
+        return {"applicable": False}
+    sub = await ensure_trial_for_user(user.user_id)
+    cfg = await get_sub_config()
+    status = sub["status"]
+    # Auto-expire
+    if status == "trial":
+        t = sub.get("trial_ends_at")
+        if t and _days_left(t) == 0:
+            # check if actually past
+            exp = t
+            if isinstance(exp, str):
+                exp = datetime.fromisoformat(exp.replace("Z", "+00:00"))
+            if exp.tzinfo is None:
+                exp = exp.replace(tzinfo=timezone.utc)
+            if exp < datetime.now(timezone.utc):
+                status = "expired"
+                await db.subscriptions.update_one({"subscription_id": sub["subscription_id"]}, {"$set": {"status": "expired"}})
+    elif status == "active":
+        e = sub.get("expires_at")
+        if e and _days_left(e) == 0:
+            exp = e
+            if isinstance(exp, str):
+                exp = datetime.fromisoformat(exp.replace("Z", "+00:00"))
+            if exp.tzinfo is None:
+                exp = exp.replace(tzinfo=timezone.utc)
+            if exp < datetime.now(timezone.utc):
+                status = "expired"
+                await db.subscriptions.update_one({"subscription_id": sub["subscription_id"]}, {"$set": {"status": "expired"}})
+    # If expired, close the service
+    if status == "expired" and user.service_id:
+        await db.services.update_one({"service_id": user.service_id}, {"$set": {"status": "closed"}})
+    days_left = 0
+    if status == "trial":
+        days_left = _days_left(sub.get("trial_ends_at"))
+    elif status == "active":
+        days_left = _days_left(sub.get("expires_at"))
+    return {
+        "applicable": True,
+        "enabled": cfg.get("enabled", False),
+        "subscription": {**sub, "status": status, "days_left": days_left},
+        "plans": cfg.get("plans", {}),
+        "free_trial_days": cfg.get("free_trial_days", 14),
+        "bank_details": cfg.get("bank_details", {}),
+        "payment_mode": cfg.get("payment_mode", "mock"),
+    }
+
+@api_router.post("/subscription/subscribe")
+async def subscribe(body: SubscribeIn, user: User = Depends(get_current_user)):
+    if user.role != "staff":
+        raise HTTPException(403, "Only clients can subscribe")
+    if body.plan not in PLAN_DAYS:
+        raise HTTPException(400, "Invalid plan")
+    cfg = await get_sub_config()
+    if not cfg.get("enabled"):
+        raise HTTPException(400, "Subscription not active yet")
+    promo = None
+    if body.promo_code:
+        promo = await db.promo_codes.find_one({"code": body.promo_code.upper()}, {"_id": 0})
+        if not promo or not promo.get("enabled"):
+            raise HTTPException(400, "Invalid promo code")
+        if promo.get("max_uses", 0) and promo.get("uses_count", 0) >= promo["max_uses"]:
+            raise HTTPException(400, "Promo code limit reached")
+    amount = compute_final_price(cfg, body.plan, promo)
+    now = datetime.now(timezone.utc)
+    expires = now + timedelta(days=PLAN_DAYS[body.plan])
+    payment = {
+        "amount": amount,
+        "plan": body.plan,
+        "promo_code": body.promo_code or "",
+        "method": cfg.get("payment_mode", "mock"),
+        "reference": f"mock_{uuid.uuid4().hex[:10]}",
+        "status": "success",
+        "paid_at": now,
+    }
+    await ensure_trial_for_user(user.user_id)
+    await db.subscriptions.update_one(
+        {"user_id": user.user_id},
+        {"$set": {
+            "status": "active",
+            "plan": body.plan,
+            "amount_paid": amount,
+            "promo_code": body.promo_code or "",
+            "started_at": now,
+            "expires_at": expires,
+            "last_payment": payment,
+            "updated_at": now,
+        }, "$push": {"payment_history": payment}},
+    )
+    if promo and promo.get("max_uses", 0):
+        await db.promo_codes.update_one({"code": promo["code"]}, {"$inc": {"uses_count": 1}})
+    # Re-open service if was closed due to expiry
+    if user.service_id:
+        await db.services.update_one({"service_id": user.service_id}, {"$set": {"status": "running"}})
+    return {"ok": True, "payment": payment, "expires_at": expires}
+
+@api_router.post("/subscription/validate-promo")
+async def validate_promo(body: Dict, user: User = Depends(get_current_user)):
+    code = str(body.get("code", "")).upper()
+    plan = body.get("plan", "monthly")
+    promo = await db.promo_codes.find_one({"code": code}, {"_id": 0})
+    if not promo or not promo.get("enabled"):
+        raise HTTPException(400, "Invalid promo code")
+    cfg = await get_sub_config()
+    final = compute_final_price(cfg, plan, promo)
+    return {"valid": True, "promo": promo, "final_price": final}
+
+# ============ ADMIN SUBSCRIPTION ROUTES ============
+@api_router.get("/admin/subscription/config")
+async def admin_sub_config_get(user: User = Depends(require_admin)):
+    return await get_sub_config()
+
+@api_router.put("/admin/subscription/config")
+async def admin_sub_config_update(body: SubscriptionConfigIn, user: User = Depends(require_admin)):
+    update = {k: v for k, v in body.dict(exclude_unset=True).items() if v is not None}
+    if update:
+        await db.subscription_config.update_one(
+            {"_id": "singleton"},
+            {"$set": update},
+            upsert=True,
+        )
+    return await get_sub_config()
+
+@api_router.get("/admin/subscriptions")
+async def admin_list_subs(user: User = Depends(require_admin)):
+    subs = await db.subscriptions.find({}, {"_id": 0}).sort("updated_at", -1).to_list(1000)
+    # Enrich with user name + service name
+    for s in subs:
+        u = await db.users.find_one({"user_id": s["user_id"]}, {"_id": 0, "name": 1, "email": 1, "service_id": 1})
+        if u:
+            s["user_name"] = u.get("name")
+            s["user_email"] = u.get("email")
+            if u.get("service_id"):
+                svc = await db.services.find_one({"service_id": u["service_id"]}, {"_id": 0, "name": 1})
+                s["service_name"] = svc.get("name") if svc else None
+        # Compute days left
+        if s["status"] == "trial":
+            s["days_left"] = _days_left(s.get("trial_ends_at"))
+        elif s["status"] == "active":
+            s["days_left"] = _days_left(s.get("expires_at"))
+        else:
+            s["days_left"] = 0
+    return subs
+
+@api_router.post("/admin/subscriptions/{sub_id}/extend")
+async def admin_extend_sub(sub_id: str, body: Dict, user: User = Depends(require_admin)):
+    days = int(body.get("days", 7))
+    sub = await db.subscriptions.find_one({"subscription_id": sub_id}, {"_id": 0})
+    if not sub:
+        raise HTTPException(404, "Not found")
+    now = datetime.now(timezone.utc)
+    if sub["status"] == "trial":
+        cur = sub.get("trial_ends_at")
+        if isinstance(cur, str):
+            cur = datetime.fromisoformat(cur.replace("Z", "+00:00"))
+        if not cur or cur.tzinfo is None:
+            cur = (cur or now).replace(tzinfo=timezone.utc) if cur else now
+        new_trial = (cur if cur > now else now) + timedelta(days=days)
+        await db.subscriptions.update_one({"subscription_id": sub_id}, {"$set": {"trial_ends_at": new_trial, "updated_at": now}})
+    else:
+        cur = sub.get("expires_at")
+        if isinstance(cur, str):
+            cur = datetime.fromisoformat(cur.replace("Z", "+00:00"))
+        if not cur or cur.tzinfo is None:
+            cur = (cur or now).replace(tzinfo=timezone.utc) if cur else now
+        new_exp = (cur if cur > now else now) + timedelta(days=days)
+        await db.subscriptions.update_one({"subscription_id": sub_id}, {"$set": {"expires_at": new_exp, "status": "active", "updated_at": now}})
+    return {"ok": True}
+
+# ============ ADMIN PROMO CODES ============
+@api_router.get("/admin/promos")
+async def list_promos(user: User = Depends(require_admin)):
+    return await db.promo_codes.find({}, {"_id": 0}).sort("created_at", -1).to_list(200)
+
+@api_router.post("/admin/promos")
+async def create_promo(body: PromoCodeIn, user: User = Depends(require_admin)):
+    code = body.code.upper().strip()
+    if not code:
+        raise HTTPException(400, "code required")
+    existing = await db.promo_codes.find_one({"code": code})
+    if existing:
+        raise HTTPException(400, "Code already exists")
+    doc = {
+        "code": code,
+        "discount_pct": float(body.discount_pct),
+        "valid_until": body.valid_until,
+        "max_uses": int(body.max_uses or 0),
+        "uses_count": 0,
+        "enabled": True,
+        "created_at": datetime.now(timezone.utc),
+    }
+    await db.promo_codes.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+@api_router.delete("/admin/promos/{code}")
+async def delete_promo(code: str, user: User = Depends(require_admin)):
+    res = await db.promo_codes.delete_one({"code": code.upper()})
+    if res.deleted_count == 0:
+        raise HTTPException(404, "Not found")
+    return {"ok": True}
+
 
 
 @api_router.get("/")

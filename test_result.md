@@ -197,6 +197,60 @@ backend:
 
           No backend code was modified.
 
+  - task: "Subscription System (config, trial, subscribe, promo, extend, enforcement)"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: |
+          Full subscription system verified end-to-end via /app/backend_test.py against the public preview URL.
+          26/26 PART-A and PART-B checks PASSED.
+
+          PART A — SUBSCRIPTION SYSTEM (all PASS):
+            A1  GET /api/admin/subscription/config (admin) -> 200, contains enabled,
+                plans{monthly,quarterly,yearly}, free_trial_days, bank_details, payment_mode
+                (plus razorpay_key_id echoed back for admin).
+            A2  PUT /api/admin/subscription/config (admin) -> 200. Toggled enabled=true,
+                free_trial_days=7, plan prices (monthly=599, quarterly=1599, yearly=5999),
+                bank_details.upi_id="queuelive@hdfcbank" — all persisted in subsequent GET.
+            A3  PUT /api/admin/subscription/config as doctor (staff) -> 403.
+            A4a GET /api/subscription/mine as doctor -> 200, applicable=true, auto-created trial
+                (status="trial", days_left=6 for free_trial_days=7).
+            A4b GET /api/subscription/mine as customer -> 200 with {"applicable": false}.
+            A5a POST /api/subscription/subscribe {plan:"monthly"} as doctor -> 200, returns
+                payment object, expires_at ~30 days (29.9999… exact). /mine reflects
+                status=active, plan=monthly.
+            A5c Quarterly (stylist) -> expires_at ~90 days.
+            A5d Yearly (stylist) -> expires_at ~365 days.
+            A6  Re-subscribe while already active -> 200; expires_at updated to now+30d
+                (note: current impl *replaces* expires_at rather than stacking onto the
+                remaining window — main agent please confirm this is intentional).
+            A7a POST /api/admin/promos {code:"TEST50", discount_pct:50, max_uses:5} -> 200.
+            A7b Subscribe with promo_code="TEST50": base 599 * (1-0%) * 0.5 = 299.5,
+                returned payment.amount == 299.5 exactly.
+            A7c uses_count incremented from 0 to 1.
+            A8  POST /api/subscription/validate-promo {code:"NO_SUCH_PROMO",plan:"monthly"} -> 400.
+            A9  DELETE /api/admin/promos/TEST50 as doctor -> 403; as admin -> 200.
+            A10 POST /api/admin/subscriptions/{sub_id}/extend {days:14} -> 200; expires_at
+                advanced by exactly 14.0 days.
+            A11 Master toggle OFF: /api/subscription/mine returns applicable:true with
+                enabled:false, service status stays "running" after GET /api/services/{id}
+                (enforce_client_access is a no-op because is_user_subscribed returns True
+                 when cfg.enabled is False).
+            A12 Master toggle ON + sub manually set to status:"expired" in DB:
+                GET /api/services/{id} triggers enforce_client_access and flips service.status
+                to "closed". Subsequent POST /api/subscription/subscribe flips it back to
+                "running" and reactivates the subscription.
+
+          No backend code was modified. Final state reset: subscription config enabled=false,
+          doctor & stylist services set to status="running", TEST50 promo deleted, temporary
+          assistant user (nurse_test_subs) cleaned up.
+
   - task: "walk-in + reschedule endpoints (regression)"
     implemented: true
     working: true
@@ -465,6 +519,47 @@ agent_communication:
         (status=waiting, joins live queue). queue_number assigned correctly.
       * POST /api/appointments/{id}/reschedule (as staff) updates scheduled_date/time, status=scheduled, and stamps
         rescheduled_from="YYYY-MM-DD HH:MM" referencing the original slot.
-      Note: seeded clinic has some future dates in unavailable_dates (e.g. today+2 was 2026-04-22 Marked unavailable);
-      the test auto-advanced to the next available date (2026-04-23) — expected, not a bug. All created test data was
-      cleaned up via DELETE /api/appointments/{id}. No backend code changes made.
+  - agent: "testing"
+    message: |
+      Subscription system + regression suite (2026-04-21): /app/backend_test.py 26/26 PASS
+      against the public preview URL.
+
+      PART A — Subscription (new) — ALL PASS:
+        A1  GET /admin/subscription/config (admin) -> 200, full shape (enabled, 3 plans
+            monthly/quarterly/yearly, free_trial_days, bank_details, payment_mode).
+        A2  PUT /admin/subscription/config (admin) -> 200. Toggled enabled=true,
+            free_trial_days=7, plan prices (599/1599/5999), bank_details.upi_id — persisted.
+        A3  Non-admin PUT -> 403.
+        A4a Doctor(staff) /subscription/mine -> applicable:true, auto-created trial
+            status="trial", days_left=6 (with free_trial_days=7).
+        A4b Customer /subscription/mine -> applicable:false.
+        A5  Subscribe monthly -> ~30d; quarterly -> ~90d; yearly -> ~365d. /mine reflects
+            status="active", plan="monthly" after monthly subscribe.
+        A6  Re-subscribe while active -> 200 (NOTE to main agent: current impl replaces
+            expires_at with now+plan_days rather than stacking; review-request says "extend"
+            — please confirm whether this is intentional or should stack on remaining).
+        A7  Promo TEST50 (50%, max_uses=5): subscribe monthly w/ TEST50 -> amount 299.5
+            (599*1.0*0.5). uses_count incremented 0→1.
+        A8  /subscription/validate-promo invalid code -> 400.
+        A9  DELETE /admin/promos/{code}: non-admin 403, admin 200.
+        A10 POST /admin/subscriptions/{id}/extend {days:14} -> expires_at +14.0 days.
+        A11 Master toggle OFF: /mine.enabled=false, service stays running (no enforcement,
+            since is_user_subscribed returns True when cfg.enabled is False).
+        A12 Master ON + sub.status="expired" in DB: GET /services/{id} flips service.status
+            to "closed" via enforce_client_access. Subsequent successful subscribe flips it
+            back to "running".
+
+      PART B — Regression — ALL PASS:
+        B1 Customer book appointment with future date+slot -> 200 (cleaned up after).
+        B2 /services/by-code/{client_code} -> 200 returning correct service_id.
+        B3 /slots honors date_shift_overrides (only 10:00-10:45 returned for override date)
+           and unavailable_slots (10:15 marked blocked=true).
+        B4 /admin/stats, /admin/clients/{id}/overview, /admin/clients/{id}/timeline?days=7
+           all return 200 with expected shape.
+        B5 Availability persistence verified for date_shift_overrides and unavailable_slots.
+        B6 require_owner_or_admin: assistant role blocked (403) from /services/{id}/availability,
+           owner/admin allowed.
+
+      FINAL state reset: subscription config enabled=false, doctor & stylist services
+      set to status="running", TEST50 promo deleted, temporary assistant user cleaned up.
+      No backend code was modified.

@@ -50,7 +50,24 @@ export default function StaffDashboard() {
   const [slotEditorSlots] = useState<any[]>([]);
   const [stats, setStats] = useState<any>(null);
   const [bookingFilter, setBookingFilter] = useState<string>('all');
+  const [subMeta, setSubMeta] = useState<{ enabled: boolean; status: string; days_left: number } | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+
+  useEffect(() => {
+    if (user?.role !== 'staff') return;
+    (async () => {
+      try {
+        const r = await apiRequest('/subscription/mine', { method: 'GET' }, token);
+        if (r?.applicable) {
+          setSubMeta({
+            enabled: !!r.enabled,
+            status: r.subscription?.status,
+            days_left: r.subscription?.days_left || 0,
+          });
+        }
+      } catch {}
+    })();
+  }, [token, user?.role]);
 
   const loadServices = useCallback(async () => {
     const all = await apiRequest('/services', { method: 'GET' }, token);
@@ -350,6 +367,36 @@ export default function StaffDashboard() {
               </TouchableOpacity>
             </View>
           </View>
+        ) : null}
+
+        {isOwner && subMeta && subMeta.enabled ? (
+          <TouchableOpacity
+            testID="staff-subscription-card"
+            style={[
+              styles.subCard,
+              subMeta.status === 'trial' && { backgroundColor: '#FFF3D6', borderColor: '#F0D088' },
+              subMeta.status === 'active' && { backgroundColor: '#E0F7E9', borderColor: '#9BD9B3' },
+              subMeta.status === 'expired' && { backgroundColor: COLORS.statusDelayedBg, borderColor: COLORS.statusDelayed },
+            ]}
+            onPress={() => router.push('/subscription')}
+          >
+            <Ionicons
+              name={subMeta.status === 'expired' ? 'warning' : 'card-outline'}
+              size={22}
+              color={subMeta.status === 'expired' ? COLORS.statusDelayed : subMeta.status === 'trial' ? '#8B6B00' : '#1F6B3A'}
+            />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.subCardTitle}>Subscription</Text>
+              <Text style={styles.subCardSub}>
+                {subMeta.status === 'trial'
+                  ? `${subMeta.days_left}-day free trial · Upgrade to continue after trial`
+                  : subMeta.status === 'active'
+                  ? `Active · ${subMeta.days_left} days remaining`
+                  : 'Expired · Subscribe now to re-open your service'}
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={COLORS.textMuted} />
+          </TouchableOpacity>
         ) : null}
 
         {!isOwner ? (
@@ -912,6 +959,16 @@ const styles = StyleSheet.create({
     borderRadius: 999, backgroundColor: COLORS.surfaceMuted, alignSelf: 'flex-start',
   },
   qrCode: { fontSize: 12, fontWeight: '700', color: COLORS.primary, letterSpacing: 1.2 },
+  subCard: {
+    flexDirection: 'row', alignItems: 'center', gap: 12,
+    padding: SPACING.md,
+    borderRadius: RADIUS.card,
+    borderWidth: 1,
+    backgroundColor: COLORS.surfaceMuted,
+    borderColor: COLORS.border,
+  },
+  subCardTitle: { fontSize: 14, fontWeight: '700', color: COLORS.primary },
+  subCardSub: { fontSize: 11, color: COLORS.textMuted, marginTop: 2 },
   assistantBanner: {
     flexDirection: 'row', alignItems: 'center', gap: 6,
     paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999,

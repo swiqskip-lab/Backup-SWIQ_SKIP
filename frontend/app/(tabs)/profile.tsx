@@ -1,14 +1,33 @@
-import React from 'react';
+import React, { useCallback, useState } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Image } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { useAuth } from '../../auth';
+import { apiRequest, useAuth } from '../../auth';
 import { COLORS, SPACING, RADIUS } from '../../theme';
 
 export default function Profile() {
-  const { user, logout } = useAuth();
+  const { user, token, logout } = useAuth();
   const router = useRouter();
+  const [subMeta, setSubMeta] = useState<{ enabled: boolean; status: string; days_left: number } | null>(null);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (user?.role !== 'staff') { setSubMeta(null); return; }
+      (async () => {
+        try {
+          const r = await apiRequest('/subscription/mine', { method: 'GET' }, token);
+          if (r?.applicable) {
+            setSubMeta({
+              enabled: !!r.enabled,
+              status: r.subscription?.status,
+              days_left: r.subscription?.days_left || 0,
+            });
+          }
+        } catch {}
+      })();
+    }, [user?.role, token])
+  );
 
   if (!user) return null;
 
@@ -57,6 +76,32 @@ export default function Profile() {
             <Ionicons name="chevron-forward" size={20} color={COLORS.textMuted} />
           </TouchableOpacity>
         )}
+
+        {user.role === 'staff' && subMeta && subMeta.enabled ? (
+          <TouchableOpacity
+            testID="profile-subscription-btn"
+            style={styles.actionCard}
+            onPress={() => router.push('/subscription')}
+          >
+            <Ionicons name="card-outline" size={24} color={COLORS.primary} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.actionTitle}>Subscription</Text>
+              <Text style={styles.actionSub}>
+                {subMeta.status === 'trial' ? `${subMeta.days_left}-day trial · tap to upgrade` :
+                 subMeta.status === 'active' ? `Active · ${subMeta.days_left} days left` :
+                 'Expired · renew to reactivate'}
+              </Text>
+            </View>
+            {subMeta.status === 'expired' ? (
+              <View style={styles.badgeDanger}><Text style={styles.badgeDangerText}>RENEW</Text></View>
+            ) : subMeta.status === 'trial' ? (
+              <View style={styles.badgeTrial}><Text style={styles.badgeTrialText}>TRIAL</Text></View>
+            ) : (
+              <View style={styles.badgeActive}><Text style={styles.badgeActiveText}>ACTIVE</Text></View>
+            )}
+            <Ionicons name="chevron-forward" size={20} color={COLORS.textMuted} />
+          </TouchableOpacity>
+        ) : null}
 
         {user.role === 'admin' && (
           <TouchableOpacity
@@ -131,4 +176,10 @@ const styles = StyleSheet.create({
     marginTop: SPACING.xl,
   },
   logoutText: { color: COLORS.statusDelayed, fontSize: 15, fontWeight: '500' },
+  badgeDanger: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: RADIUS.pill, backgroundColor: COLORS.statusDelayedBg },
+  badgeDangerText: { color: COLORS.statusDelayed, fontSize: 10, fontWeight: '800', letterSpacing: 1 },
+  badgeTrial: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: RADIUS.pill, backgroundColor: '#FFF3D6' },
+  badgeTrialText: { color: '#8B6B00', fontSize: 10, fontWeight: '800', letterSpacing: 1 },
+  badgeActive: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: RADIUS.pill, backgroundColor: '#E0F7E9' },
+  badgeActiveText: { color: '#1F6B3A', fontSize: 10, fontWeight: '800', letterSpacing: 1 },
 });

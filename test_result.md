@@ -223,6 +223,16 @@ agent_communication:
       2) Reschedule (POST /api/appointments/{id}/reschedule) still works with { scheduled_date, scheduled_time }.
       3) Slots endpoint still returns proper time strings (GET /api/services/{id}/slots?date=YYYY-MM-DD).
       Credentials for staff: doctor@queuelive.com / doctor123. For customer: demo@queuelive.com / demo123.
+  - agent: "main"
+    message: |
+      Added a QR-scan tab between "My Queue" and "History" (`/app/frontend/app/(tabs)/scan.tsx`).
+      - Uses `expo-camera` `CameraView` + `onBarcodeScanned` for QR detection.
+      - Decodes raw code / qrserver URL (`?data=`) / `/service/<id>` URL.
+      - Calls existing backend endpoint GET /api/services/by-code/{code} then navigates to /service/{service_id}.
+      - Falls back to manual code entry (for web / denied permission).
+      - Added CAMERA permissions to app.json for iOS + Android + expo-camera plugin config.
+      No backend changes. Testing agent: please verify `/api/services/by-code/{code}` still returns 200 for valid client_code
+      and 404 for invalid — that's the only new endpoint dependency.
   - agent: "testing"
     message: |
       Backend regression PASSED — 15/15 checks in /app/backend_test.py against the public preview URL.

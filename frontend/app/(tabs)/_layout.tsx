@@ -35,6 +35,15 @@ export default function TabsLayout() {
         }}
       />
       <Tabs.Screen
+        name="scan"
+        options={{
+          title: 'Scan',
+          tabBarIcon: ({ color, focused }) => (
+            <Ionicons name={focused ? 'qr-code' : 'qr-code-outline'} size={30} color={color} />
+          ),
+        }}
+      />
+      <Tabs.Screen
         name="appointments"
         options={{
           title: 'History',

@@ -225,6 +225,20 @@ frontend:
     message: |
       Rebuilt splash screen with new SWIQ branding. The logo is rendered using pure React Native
       primitives (View + Text) instead of an <Image> asset — this guarantees reliable rendering
+  - agent: "main"
+    message: |
+      Expanded admin panel with drill-down analytics:
+      Backend (all verified 12/12):
+        GET /api/admin/clients/{service_id}/overview        - full meta/totals/today
+        GET /api/admin/clients/{service_id}/timeline?days=  - daily {date, booked, done, cancelled}
+        GET /api/admin/appointments  (added date_from, date_to, user_id, limit filters)
+      Frontend:
+        - Dashboard KPIs (Customers/Clients/Services) now clickable → /admin/stats/[metric]
+        - Today card clickable → /admin/stats/today (date-filterable)
+        - Top-clients rows clickable → /admin/client/[service_id] drill-down with bar chart (7/30/90-day toggle), all-time stats, today stats, owner info, appointments list with date-range filter, Edit button
+        - Clients tab cards now tap-through to the drill-down
+        - Dashboard has a new "All appointments" quick tile → date-filterable system-wide view
+      New files: app/admin/client/[id].tsx, app/admin/stats/[metric].tsx. Bundle compiled at 928 modules. No backend code regressions.
       on both Expo Go native and the Expo Web preview (which was silently failing to resolve
       bundled PNGs via the asset registry in SSR hydration).
 

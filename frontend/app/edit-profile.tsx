@@ -49,6 +49,9 @@ export default function EditProfile() {
   const [newPwd, setNewPwd] = useState('');
   const [pwdSaving, setPwdSaving] = useState(false);
 
+  // Date-specific availability override (within next 30 days)
+  const [selectedOverrideDate, setSelectedOverrideDate] = useState<string | null>(null);
+
   useEffect(() => {
     // Load categories for any staff/admin using this page
     (async () => {
@@ -147,6 +150,7 @@ export default function EditProfile() {
             working_hours_end: svc.working_hours_end || '18:00',
             slot_minutes: svc.slot_minutes || 15,
             shifts: svc.shifts || [],
+            date_shift_overrides: svc.date_shift_overrides || {},
           }),
         }, token);
       }
@@ -352,6 +356,187 @@ export default function EditProfile() {
                   ));
                 })()}
 
+                <Text style={styles.label}>DATE-SPECIFIC AVAILABILITY (Next 30 days)</Text>
+                <Text style={styles.hint}>
+                  Pick any date in the next 30 days to override the 4 daily shifts just for that day.
+                  Days without an override use your general daily shifts above.
+                </Text>
+                {(() => {
+                  const overrides: Record<string, any[]> = svc.date_shift_overrides || {};
+                  const genericShifts = (svc.shifts && svc.shifts.length) ? svc.shifts : [];
+                  const defaults = [
+                    { label: 'Morning', start: '09:00', end: '12:00' },
+                    { label: 'Afternoon', start: '14:00', end: '17:00' },
+                    { label: 'Evening', start: '18:00', end: '20:00' },
+                    { label: 'Night', start: '21:00', end: '23:00' },
+                  ];
+                  // Build next 30 days
+                  const today = new Date();
+                  today.setHours(0, 0, 0, 0);
+                  const days = Array.from({ length: 30 }, (_, i) => {
+                    const d = new Date(today);
+                    d.setDate(today.getDate() + i);
+                    const iso = d.toISOString().split('T')[0];
+                    return {
+                      iso,
+                      dow: d.toLocaleDateString(undefined, { weekday: 'short' }),
+                      day: d.getDate(),
+                      month: d.toLocaleDateString(undefined, { month: 'short' }),
+                      isToday: i === 0,
+                    };
+                  });
+
+                  const setOverrideShifts = (date: string, shifts: any[]) => {
+                    const next = { ...(svc.date_shift_overrides || {}) };
+                    next[date] = shifts;
+                    updateSvc({ date_shift_overrides: next });
+                  };
+                  const resetOverride = (date: string) => {
+                    const next = { ...(svc.date_shift_overrides || {}) };
+                    delete next[date];
+                    updateSvc({ date_shift_overrides: next });
+                    setSelectedOverrideDate(null);
+                  };
+                  const selectDate = (date: string) => {
+                    setSelectedOverrideDate(date);
+                    // Seed the override with current generic shifts (or defaults) if not set yet
+                    if (!overrides[date]) {
+                      const seed = (genericShifts.length ? genericShifts : defaults.map((d) => ({ ...d, enabled: false })))
+                        .slice(0, 4)
+                        .map((s: any) => ({ ...s }));
+                      while (seed.length < 4) seed.push({ ...defaults[seed.length], enabled: false });
+                      setOverrideShifts(date, seed);
+                    }
+                  };
+
+                  const activeDate = selectedOverrideDate;
+                  const activeShifts = activeDate && overrides[activeDate]
+                    ? overrides[activeDate]
+                    : null;
+
+                  const updateOverrideShift = (i: number, patch: any) => {
+                    if (!activeDate || !activeShifts) return;
+                    const next = [...activeShifts];
+                    next[i] = { ...next[i], ...patch };
+                    setOverrideShifts(activeDate, next);
+                  };
+
+                  const prettyDate = (iso: string) => {
+                    try {
+                      const d = new Date(iso + 'T00:00:00');
+                      return d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' });
+                    } catch { return iso; }
+                  };
+
+                  return (
+                    <>
+                      <ScrollView
+                        horizontal
+                        showsHorizontalScrollIndicator={false}
+                        contentContainerStyle={styles.dateStrip}
+                        testID="edit-profile-date-strip"
+                      >
+                        {days.map((d) => {
+                          const hasOverride = !!overrides[d.iso] && overrides[d.iso].length > 0;
+                          const isSelected = selectedOverrideDate === d.iso;
+                          return (
+                            <TouchableOpacity
+                              key={d.iso}
+                              testID={`edit-profile-date-chip-${d.iso}`}
+                              onPress={() => selectDate(d.iso)}
+                              style={[
+                                styles.dateChip,
+                                isSelected && styles.dateChipActive,
+                                hasOverride && !isSelected && styles.dateChipOverride,
+                              ]}
+                            >
+                              <Text style={[styles.dateChipDow, isSelected && { color: '#fff' }]}>
+                                {d.isToday ? 'TODAY' : d.dow.toUpperCase()}
+                              </Text>
+                              <Text style={[styles.dateChipDay, isSelected && { color: '#fff' }]}>
+                                {d.day}
+                              </Text>
+                              <Text style={[styles.dateChipMonth, isSelected && { color: '#fff' }]}>
+                                {d.month}
+                              </Text>
+                              {hasOverride ? <View style={[styles.dateChipDot, isSelected && { backgroundColor: '#fff' }]} /> : null}
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </ScrollView>
+
+                      {activeDate && activeShifts ? (
+                        <View style={styles.overrideBox} testID="edit-profile-override-panel">
+                          <View style={styles.overrideHead}>
+                            <View style={{ flex: 1 }}>
+                              <Text style={styles.overrideTitle}>Overrides for {prettyDate(activeDate)}</Text>
+                              <Text style={styles.hint}>Customers booking this date will see ONLY the enabled shifts below.</Text>
+                            </View>
+                            <TouchableOpacity
+                              testID="edit-profile-override-reset"
+                              onPress={() => resetOverride(activeDate)}
+                              style={styles.resetBtn}
+                            >
+                              <Ionicons name="refresh" size={14} color={COLORS.primary} />
+                              <Text style={styles.resetBtnText}>Reset to default</Text>
+                            </TouchableOpacity>
+                          </View>
+
+                          {activeShifts.slice(0, 4).map((sh: any, i: number) => (
+                            <View key={i} style={styles.shiftCard} testID={`edit-profile-override-shift-${i}`}>
+                              <View style={styles.shiftHead}>
+                                <View style={styles.shiftLabelWrap}>
+                                  <Text style={styles.shiftTitle}>{sh.label || defaults[i].label}</Text>
+                                  <Text style={styles.shiftSub}>{sh.enabled ? 'Enabled' : 'Off'}</Text>
+                                </View>
+                                <TouchableOpacity
+                                  testID={`edit-profile-override-shift-${i}-toggle`}
+                                  onPress={() => updateOverrideShift(i, { enabled: !sh.enabled })}
+                                  style={[styles.toggleBtn, sh.enabled && styles.toggleBtnOn]}
+                                >
+                                  <View style={[styles.toggleDot, sh.enabled && styles.toggleDotOn]} />
+                                </TouchableOpacity>
+                              </View>
+                              {sh.enabled ? (
+                                <>
+                                  <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                                    <View style={{ flex: 1 }}>
+                                      <TimePickerField label="START" value={sh.start || defaults[i].start} onChange={(t) => updateOverrideShift(i, { start: t })} testID={`edit-profile-override-shift-${i}-start`} />
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                      <TimePickerField label="END" value={sh.end || defaults[i].end} onChange={(t) => updateOverrideShift(i, { end: t })} testID={`edit-profile-override-shift-${i}-end`} />
+                                    </View>
+                                  </View>
+                                  <View style={{ flexDirection: 'row', gap: 8, marginTop: 6, alignItems: 'center' }}>
+                                    <Text style={styles.miniLabel}>SLOT MINUTES (per person)</Text>
+                                    <TextInput
+                                      testID={`edit-profile-override-shift-${i}-slotmin`}
+                                      value={String(sh.slot_minutes || '')}
+                                      onChangeText={(t) => {
+                                        const n = parseInt(t);
+                                        updateOverrideShift(i, { slot_minutes: isNaN(n) ? undefined : n });
+                                      }}
+                                      placeholder="default"
+                                      keyboardType="numeric"
+                                      placeholderTextColor={COLORS.textMuted}
+                                      style={[styles.input, { width: 80, textAlign: 'center' }]}
+                                    />
+                                  </View>
+                                </>
+                              ) : null}
+                            </View>
+                          ))}
+                        </View>
+                      ) : (
+                        <View style={styles.overrideEmpty}>
+                          <Ionicons name="calendar-outline" size={20} color={COLORS.textMuted} />
+                          <Text style={styles.overrideEmptyText}>Tap any date above to customise its shifts.</Text>
+                        </View>
+                      )}
+                    </>
+                  );
+                })()}
+
                 <Text style={styles.label}>FALLBACK WORKING HOURS (if no shifts)</Text>
                 <View style={{ flexDirection: 'row', gap: 8, marginTop: 4, alignItems: 'flex-end' }}>
                   <View style={{ flex: 1 }}>
@@ -485,4 +670,48 @@ const styles = StyleSheet.create({
   modalCard: { backgroundColor: COLORS.surface, borderTopLeftRadius: 28, borderTopRightRadius: 28, padding: SPACING.lg, paddingBottom: SPACING.xl, gap: SPACING.sm },
   modalHandle: { width: 40, height: 4, borderRadius: 2, backgroundColor: COLORS.border, alignSelf: 'center', marginBottom: SPACING.sm },
   modalTitle: { fontSize: 20, fontWeight: '600', color: COLORS.primary, marginBottom: SPACING.sm },
+  // Date-specific override styles
+  dateStrip: { gap: 8, paddingVertical: 8, paddingHorizontal: 2 },
+  dateChip: {
+    width: 64, paddingVertical: 10, paddingHorizontal: 4,
+    borderRadius: RADIUS.input,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1, borderColor: COLORS.border,
+    alignItems: 'center', position: 'relative',
+  },
+  dateChipActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
+  dateChipOverride: { borderColor: COLORS.primary, borderWidth: 1.5 },
+  dateChipDow: { fontSize: 10, letterSpacing: 1, color: COLORS.textMuted, fontWeight: '700' },
+  dateChipDay: { fontSize: 20, fontWeight: '800', color: COLORS.primary, marginTop: 2 },
+  dateChipMonth: { fontSize: 10, color: COLORS.textMuted, marginTop: 2, letterSpacing: 1, fontWeight: '700' },
+  dateChipDot: {
+    position: 'absolute', top: 6, right: 8,
+    width: 6, height: 6, borderRadius: 3, backgroundColor: COLORS.primary,
+  },
+  overrideBox: {
+    marginTop: SPACING.sm,
+    padding: SPACING.md,
+    borderRadius: RADIUS.input,
+    backgroundColor: COLORS.surfaceMuted,
+    borderWidth: 1, borderColor: COLORS.border,
+    gap: SPACING.xs,
+  },
+  overrideHead: { flexDirection: 'row', alignItems: 'flex-start', gap: SPACING.sm, marginBottom: SPACING.xs },
+  overrideTitle: { fontSize: 14, fontWeight: '700', color: COLORS.primary },
+  resetBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: 4,
+    paddingHorizontal: 10, paddingVertical: 6,
+    backgroundColor: COLORS.surface,
+    borderRadius: RADIUS.pill,
+    borderWidth: 1, borderColor: COLORS.border,
+  },
+  resetBtnText: { fontSize: 11, color: COLORS.primary, fontWeight: '700' },
+  overrideEmpty: {
+    flexDirection: 'row', alignItems: 'center', gap: 8,
+    padding: SPACING.md,
+    backgroundColor: COLORS.surfaceMuted,
+    borderRadius: RADIUS.input,
+    marginTop: SPACING.sm,
+  },
+  overrideEmptyText: { fontSize: 12, color: COLORS.textMuted, flex: 1 },
 });

@@ -15,6 +15,7 @@ import {
   Image,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import NotificationBell from '../../components/NotificationBell';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
@@ -289,6 +290,39 @@ export default function StaffDashboard() {
     Alert.alert('Copied', `Provider code ${code} copied`);
   };
 
+  const qrRef = useRef<any>(null);
+  const shareQr = async () => {
+    if (!service?.client_code) return;
+    try {
+      // Dynamic import so web builds without failing
+      const { captureRef } = await import('react-native-view-shot');
+      const uri = await captureRef(qrRef, { format: 'png', quality: 1, result: 'tmpfile' });
+      const Sharing = await import('expo-sharing');
+      const isAvail = await Sharing.isAvailableAsync();
+      if (isAvail) {
+        await Sharing.shareAsync(uri, { mimeType: 'image/png', dialogTitle: `Share ${service.name} QR`, UTI: 'public.png' });
+      } else {
+        Alert.alert('Sharing unavailable', 'Your device does not support sharing.');
+      }
+    } catch (e: any) {
+      // Web fallback: download as PNG using the fetched QR image URL
+      if (Platform.OS === 'web') {
+        try {
+          const url = `https://api.qrserver.com/v1/create-qr-code/?data=${encodeURIComponent('swiq://service/' + service.client_code)}&size=600x600&margin=16`;
+          // @ts-ignore
+          const a = document.createElement('a');
+          a.href = url; a.download = `${service.name || 'service'}-QR.png`; a.target = '_blank';
+          // @ts-ignore
+          document.body.appendChild(a); a.click(); a.remove();
+        } catch {
+          Alert.alert('Error', e.message || 'Could not share');
+        }
+      } else {
+        Alert.alert('Error', e.message || 'Could not share');
+      }
+    }
+  };
+
   if (loading) {
     return (
       <SafeAreaView style={styles.safe}>
@@ -310,7 +344,7 @@ export default function StaffDashboard() {
             <Ionicons name="arrow-back" size={22} color={COLORS.primary} />
           </TouchableOpacity>
           <Text style={styles.title}>Staff Dashboard</Text>
-          <View style={{ width: 22 }} />
+          <NotificationBell />
         </View>
 
         {isAdmin && (
@@ -351,7 +385,7 @@ export default function StaffDashboard() {
 
         {service?.client_code ? (
           <View style={styles.qrCard}>
-            <View style={styles.qrImageWrap}>
+            <View ref={qrRef} collapsable={false} style={styles.qrImageWrap}>
               <Image
                 source={{ uri: `https://api.qrserver.com/v1/create-qr-code/?data=${encodeURIComponent('swiq://service/' + service.client_code)}&size=200x200&margin=4` }}
                 style={styles.qrImage}
@@ -364,6 +398,10 @@ export default function StaffDashboard() {
                 <Ionicons name="key" size={12} color={COLORS.accent} />
                 <Text style={styles.qrCode}>{service.client_code}</Text>
                 <Ionicons name="copy-outline" size={12} color={COLORS.textMuted} />
+              </TouchableOpacity>
+              <TouchableOpacity testID="staff-share-qr" onPress={shareQr} style={styles.shareQrBtn}>
+                <Ionicons name="share-outline" size={13} color="#fff" />
+                <Text style={styles.shareQrText}>Share QR as PNG</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -959,6 +997,13 @@ const styles = StyleSheet.create({
     borderRadius: 999, backgroundColor: COLORS.surfaceMuted, alignSelf: 'flex-start',
   },
   qrCode: { fontSize: 12, fontWeight: '700', color: COLORS.primary, letterSpacing: 1.2 },
+  shareQrBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: 6,
+    paddingHorizontal: 12, paddingVertical: 6,
+    backgroundColor: COLORS.accent, borderRadius: RADIUS.pill,
+    marginTop: 6, alignSelf: 'flex-start',
+  },
+  shareQrText: { color: '#fff', fontSize: 11, fontWeight: '700', letterSpacing: 0.5 },
   subCard: {
     flexDirection: 'row', alignItems: 'center', gap: 12,
     padding: SPACING.md,

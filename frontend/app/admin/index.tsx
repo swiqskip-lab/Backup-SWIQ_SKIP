@@ -6,6 +6,7 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import { apiRequest, useAuth } from '../../auth';
 import { COLORS, SPACING, RADIUS } from '../../theme';
 import SwiqLogo from '../../components/SwiqLogo';
+import NotificationBell from '../../components/NotificationBell';
 
 interface Stats {
   users: { customers: number; clients: number; admins: number };
@@ -53,6 +54,7 @@ export default function AdminDashboard() {
           <TouchableOpacity onPress={logout} style={styles.logoutBtn} testID="admin-logout">
             <Ionicons name="log-out-outline" size={20} color={COLORS.statusDelayed} />
           </TouchableOpacity>
+          <NotificationBell />
         </View>
 
         <View style={styles.kpiRow}>
@@ -121,6 +123,10 @@ export default function AdminDashboard() {
           <TouchableOpacity style={styles.quick} onPress={() => router.push('/admin/subscription')} testID="quick-subscription">
             <Ionicons name="card-outline" size={22} color={COLORS.accent} />
             <Text style={styles.quickText}>Subscriptions</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.quick} onPress={() => router.push('/admin/tools')} testID="quick-tools">
+            <Ionicons name="construct-outline" size={22} color={COLORS.accent} />
+            <Text style={styles.quickText}>Broadcast & Export</Text>
           </TouchableOpacity>
         </View>
 

@@ -110,6 +110,118 @@ user_problem_statement: |
   - Use AM/PM format everywhere time is shown
 
 backend:
+  - task: "Notifications system (REST list/read/delete + WS /ws/notifications)"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: |
+          Notification system verified via /app/backend_test.py against the public preview URL.
+          All REST notification flows PASS (7/7 checks in Part A):
+            A1  GET /api/notifications as demo customer → 200 with {notifications:[], unread_count:int}.
+                (After seeding a book+cancel cycle: confirmed a notification row is created.)
+            A2  POST /api/notifications/{id}/read → 200; target notification.read becomes true;
+                unread_count decrements by exactly 1 (1 → 0).
+            A3  POST /api/notifications/read-all → 200; all notifications.read == true; unread_count == 0.
+            A4  DELETE /api/notifications/{id} → 200; list length decreases by 1; target not present.
+            A6  WS /api/ws/notifications?token=<valid JWT> → handshake accepted, first frame is
+                {"type":"hello","unread_count":0}. Confirmed.
+            A7  Book appointment via POST /api/appointments →
+                   - customer receives a "booking_confirmed" notification tagged with appointment_id ✅
+                   - service staff owner (doctor) receives a "booking_new" notification ✅
+            A8  DELETE /api/appointments/{id} as customer → staff owner receives
+                "booking_cancelled_by_customer" notification ✅
+            A9  DELETE /api/appointments/{id} as staff → customer receives
+                "booking_cancelled_by_staff" notification ✅
+            A10 POST /api/appointments/{id}/reschedule as customer → staff owner receives
+                "booking_rescheduled" notification ✅
+            A11 Backend log contains "📧 [MOCK EMAIL]" after booking ✅
+
+          KNOWN DEVIATION — spec says "WebSocket /api/ws/notifications?token=BAD closes with 1008"
+          but server returns HTTP 403 at handshake. Root cause: server.py lines 1907-1918 call
+          `await websocket.close(code=1008)` BEFORE `websocket.accept()`. Starlette rejects the
+          handshake with HTTP 403 when close() is invoked pre-accept; a WS close frame (code 1008)
+          is only delivered AFTER an accept. Functionally: bad tokens ARE rejected, so the security
+          intent is preserved. Fix to match spec exactly: `await websocket.accept(); await
+          websocket.close(code=1008)`. Flagging as non-blocking — no data is ever exposed via this
+          endpoint to an unauthenticated client.
+
+  - task: "Admin broadcast (POST /api/admin/broadcast)"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: |
+          Part B — Broadcast verified end-to-end (4/4 PASS):
+            B12 POST /admin/broadcast {role:"all", title, message} as admin → 200 with
+                {"ok":true, "sent":9}. Demo customer's /notifications now shows a row of type
+                "broadcast" with matching title.
+            B13 Demo customer notifications contain the broadcast entry. ✅
+            B14 POST with role:"customer" → only customer accounts receive it; doctor (staff)'s
+                /notifications does NOT contain that broadcast title. ✅
+            B15 Non-admin (doctor) POST /admin/broadcast → 403. ✅
+
+  - task: "Admin CSV export (/api/admin/export/{kind}.csv)"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: |
+          Part C — CSV export verified (5/5 PASS):
+            C16 GET /admin/export/customers.csv (admin) → 200, content-type "text/csv; charset=utf-8".
+                Header row contains all required cols:
+                user_id,name,email,phone,address,appointment_count,created_at ✅
+            C17 GET /admin/export/clients.csv → 200, header includes service_name. 2 data rows
+                (doctor, stylist). Full header:
+                user_id,name,email,phone,service_name,service_category,staff_role,created_at ✅
+            C18 GET /admin/export/appointments.csv → 200, 65 data rows. Header includes
+                appointment_id, service_name, user_name, status, scheduled_date, scheduled_time. ✅
+            C19 GET /admin/export/customers.csv as doctor → 403. ✅
+            C20 GET /admin/export/foo.csv as admin → 400 "Unknown export kind". ✅
+
+  - task: "Regression: book/cancel/reschedule, subscription/mine, ws/queue, admin stats, owner/assistant RBAC"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: |
+          Part D — Regression (5/5 PASS):
+            D21 POST /api/appointments → 200 with full Appointment shape
+                (appointment_id, service_id, user_id, status, queue_number, scheduled_date/time). ✅
+            D22 GET /api/subscription/mine as doctor → 200, keys include
+                applicable, enabled, subscription, plans, free_trial_days, bank_details, payment_mode. ✅
+            D23 WS /api/ws/queue/svc_demo_clinic → handshake accepted, first frame is
+                {"type":"queue_update", "data":{...}}. ✅
+            D24 GET /api/admin/stats → 200 with users{customers, clients, admins}, appointments shape. ✅
+            D25 Owner doctor POST /services/{id}/availability → 200.
+                Assistant (freshly created via admin) POST /services/{id}/availability → 403
+                with expected denial message. ✅
+
+          NOTE: At start of test run the clinic service had all shifts disabled (carryover from
+          earlier suites). The test restored it to a single enabled "Full day" 09:00-17:00 /
+          slot_minutes=15 shift and cleared unavailable_dates so booking flows could exercise
+          end-to-end. No other backend data was modified.
+
   - task: "Admin & auth endpoints (registration lock, change-password, admin CRUD, categories, appointments)"
     implemented: true
     working: false
@@ -417,15 +529,61 @@ metadata:
   run_ui: false
 
 test_plan:
-  current_focus:
-    - "Reschedule modal: date chips + slot grid (no manual text inputs)"
-    - "Walk-in modal: cleaner slot grid with AM/PM + month chip"
-    - "Working Hours editor: custom TimePickerField (tap hour/minute chips + AM/PM)"
+  current_focus: []
   stuck_tasks: []
   test_all: false
   test_priority: "high_first"
 
 agent_communication:
+  - agent: "testing"
+    message: |
+      Review request (notifications + broadcast + CSV export + regression) verified via
+      /app/backend_test.py against the public preview URL. 28/29 checks PASS.
+
+      PART A — Notifications (REST + WS + triggers + mock email): 10/11 PASS.
+        A1 list shape ✅  A2 mark-single-read + unread_count decrement ✅  A3 read-all ✅
+        A4 DELETE ✅  A6 WS valid token -> hello ✅
+        A7 customer gets booking_confirmed + owner gets booking_new ✅
+        A8 staff gets booking_cancelled_by_customer ✅
+        A9 customer gets booking_cancelled_by_staff ✅
+        A10 staff gets booking_rescheduled ✅
+        A11 backend log contains "📧 [MOCK EMAIL]" ✅
+        A5 ❌  WS bad token: server returns HTTP 403 (handshake rejected) instead of closing
+             with WS code 1008. Root cause in server.py lines 1907-1918: `websocket.close(1008)`
+             is called BEFORE `websocket.accept()`. Starlette converts a pre-accept close() into
+             an HTTP 403 handshake failure — a WS 1008 close frame is only deliverable after
+             accept(). Security intent (bad tokens are rejected) is preserved, but the exact
+             spec "closes with 1008" is not met. Two-line fix if exact conformance is desired:
+                 await websocket.accept()
+                 await websocket.close(code=1008)
+
+      PART B — Admin broadcast: 4/4 PASS.
+        B12 role=all returns {ok:true, sent>0} ✅
+        B13 broadcast shows up in demo customer's /notifications as type=broadcast with matching title ✅
+        B14 role=customer only hits customers (doctor/staff did NOT get it) ✅
+        B15 non-admin broadcast -> 403 ✅
+
+      PART C — CSV export: 5/5 PASS.
+        C16 customers.csv — content-type text/csv; header exactly
+            user_id,name,email,phone,address,appointment_count,created_at ✅
+        C17 clients.csv — header includes service_name, 2 data rows (doctor + stylist) ✅
+        C18 appointments.csv — 65 data rows; header includes appointment_id,service_name,
+            user_name,status,scheduled_date,scheduled_time ✅
+        C19 non-admin -> 403 ✅
+        C20 /admin/export/foo.csv -> 400 "Unknown export kind" ✅
+
+      PART D — Regression: 5/5 PASS.
+        D21 POST /appointments returns full Appointment shape ✅
+        D22 GET /subscription/mine (doctor) returns applicable/enabled/subscription/plans/... ✅
+        D23 WS /ws/queue/{service_id} initial snapshot ✅
+        D24 /admin/stats returns users{customers,clients,admins} + appointments ✅
+        D25 Owner PATCH /availability -> 200; freshly-created assistant -> 403 ✅
+
+      NOTE: On entry, svc_demo_clinic had all shifts disabled (leftover from earlier suites).
+      Test auto-reset it to single enabled Full day 09:00-17:00 / slot_minutes=15 and cleared
+      unavailable_dates so booking flows could be exercised. No other data was mutated; all
+      temp appointments and the temp assistant user were cleaned up. No backend code was
+      modified by the testing agent.
   - agent: "testing"
     message: |
       4-shift feature verified end-to-end via /app/backend_test.py (25/25 PASS) against the public preview URL.

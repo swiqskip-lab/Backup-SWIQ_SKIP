@@ -17,6 +17,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useAuth, apiRequest } from '../../auth';
 import { COLORS, SPACING, RADIUS } from '../../theme';
 import SwiqLogo from '../../components/SwiqLogo';
+import NotificationBell from '../../components/NotificationBell';
 
 interface Service {
   service_id: string;
@@ -122,6 +123,7 @@ export default function Discover() {
           <TouchableOpacity onPress={() => router.push('/(tabs)/scan')} style={styles.brandScanBtn} testID="discover-scan-shortcut">
             <Ionicons name="qr-code-outline" size={20} color={COLORS.accent} />
           </TouchableOpacity>
+          <NotificationBell />
         </View>
 
         <View style={styles.header}>

@@ -1,549 +1,479 @@
 """
-Subscription system + regression tests for QueueLive backend.
-
-Base URL: pulled from frontend/.env (EXPO_PUBLIC_BACKEND_URL).
-All backend routes are prefixed with /api.
+Backend regression + new feature tests for SWIQ.
+Covers:
+  Part A — Notification system (REST + WS)
+  Part B — Admin broadcast
+  Part C — CSV export
+  Part D — Regression (book/cancel, subscription/mine, /ws/queue, admin stats, availability RBAC)
 """
 import os
-import re
-import sys
+import asyncio
 import json
-import time
-import uuid
-import requests
+import time as _time
 from datetime import datetime, timezone, timedelta
+from typing import Dict, List, Tuple
 
-# ------- Base URL -------
-BASE = None
-try:
-    with open("/app/frontend/.env") as f:
-        for line in f:
-            m = re.match(r"\s*EXPO_PUBLIC_BACKEND_URL\s*=\s*(.*)", line.strip())
-            if m:
-                BASE = m.group(1).strip().strip('"').strip("'")
-                break
-except Exception:
-    pass
-if not BASE:
-    BASE = "https://wait-status-live.preview.emergentagent.com"
+import httpx
+import websockets
 
-API = BASE.rstrip("/") + "/api"
-print(f"Target API: {API}\n")
+BASE = os.environ.get("BASE_URL", "https://wait-status-live.preview.emergentagent.com").rstrip("/")
+API = f"{BASE}/api"
+
+if BASE.startswith("https://"):
+    WS_BASE = "wss://" + BASE[len("https://"):]
+elif BASE.startswith("http://"):
+    WS_BASE = "ws://" + BASE[len("http://"):]
+else:
+    WS_BASE = BASE
 
 ADMIN = ("admin@queuelive.com", "admin123")
 DOCTOR = ("doctor@queuelive.com", "doctor123")
+DEMO = ("demo@queuelive.com", "demo123")
 STYLIST = ("stylist@queuelive.com", "stylist123")
-CUSTOMER = ("demo@queuelive.com", "demo123")
 
-results = []
+SVC_CLINIC = "svc_demo_clinic"
 
-def log(name, ok, detail=""):
-    results.append((name, ok, detail))
-    print(f"[{'PASS' if ok else 'FAIL'}] {name}" + (f" -- {detail}" if detail else ""))
+PASS = "\033[32m[PASS]\033[0m"
+FAIL = "\033[31m[FAIL]\033[0m"
+
+results: List[Dict] = []
 
 
-def login(email, password):
-    r = requests.post(f"{API}/auth/login", json={"email": email, "password": password}, timeout=20)
-    if r.status_code != 200:
-        raise RuntimeError(f"login failed {email}: {r.status_code} {r.text}")
+def rec(name: str, ok: bool, info: str = ""):
+    results.append({"name": name, "ok": ok, "info": info})
+    icon = PASS if ok else FAIL
+    print(f"{icon} {name} :: {info}")
+
+
+async def login(client: httpx.AsyncClient, email: str, password: str) -> str:
+    r = await client.post(f"{API}/auth/login", json={"email": email, "password": password})
+    assert r.status_code == 200, f"login failed for {email}: {r.status_code} {r.text}"
     return r.json()["access_token"]
 
 
-def auth(tok):
-    return {"Authorization": f"Bearer {tok}"}
+def H(token: str) -> Dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
 
 
-# ======== Mongo direct (for A12 & setup) ========
-from pymongo import MongoClient
-MONGO_URL = os.environ.get("MONGO_URL")
-DB_NAME = os.environ.get("DB_NAME")
-for key in ("MONGO_URL", "DB_NAME"):
-    if not os.environ.get(key):
-        try:
-            with open("/app/backend/.env") as f:
-                for line in f:
-                    m = re.match(rf"\s*{key}\s*=\s*(.*)", line.strip())
-                    if m:
-                        val = m.group(1).strip().strip('"').strip("'")
-                        if key == "MONGO_URL":
-                            MONGO_URL = val
-                        else:
-                            DB_NAME = val
-                        break
-        except Exception:
-            pass
-if not DB_NAME:
-    DB_NAME = "test_database"
-mongo = MongoClient(MONGO_URL)
-db = mongo[DB_NAME]
-
-admin_tok = login(*ADMIN)
-doctor_tok = login(*DOCTOR)
-stylist_tok = login(*STYLIST)
-customer_tok = login(*CUSTOMER)
-
-def me(tok):
-    r = requests.get(f"{API}/auth/me", headers=auth(tok), timeout=20)
-    r.raise_for_status()
+async def list_notifications(client: httpx.AsyncClient, token: str) -> Dict:
+    r = await client.get(f"{API}/notifications", headers=H(token))
+    assert r.status_code == 200, f"list_notif {r.status_code} {r.text}"
     return r.json()
 
-doctor_me = me(doctor_tok)
-stylist_me = me(stylist_tok)
-customer_me = me(customer_tok)
-admin_me = me(admin_tok)
-print(f"Doctor service_id: {doctor_me.get('service_id')}")
-print(f"Stylist service_id: {stylist_me.get('service_id')}\n")
 
-DOCTOR_SVC = doctor_me.get("service_id") or "svc_demo_clinic"
-STYLIST_SVC = stylist_me.get("service_id") or "svc_demo_salon"
+async def pick_future_slot(client: httpx.AsyncClient, svc_id: str, token: str,
+                           exclude: Tuple[str, str] = None) -> Tuple[str, str]:
+    today = datetime.now(timezone.utc).date()
+    for d_off in range(1, 20):
+        date = (today + timedelta(days=d_off)).isoformat()
+        r = await client.get(f"{API}/services/{svc_id}/slots",
+                             params={"date": date}, headers=H(token))
+        if r.status_code != 200:
+            continue
+        js = r.json()
+        if not js.get("available"):
+            continue
+        for s in js.get("slots") or []:
+            if s.get("available") and not s.get("booked") and not s.get("blocked"):
+                if exclude and (date, s["time"]) == exclude:
+                    continue
+                return date, s["time"]
+    raise RuntimeError("No free slot in next 20 days")
 
-# =====================================================================
-# PART A — Subscription System
-# =====================================================================
-print("="*70); print("PART A — SUBSCRIPTION SYSTEM"); print("="*70)
 
-# A.1
-try:
-    r = requests.get(f"{API}/admin/subscription/config", headers=auth(admin_tok), timeout=20)
-    ok = r.status_code == 200
-    cfg = r.json() if ok else {}
-    required_keys = {"enabled", "plans", "free_trial_days", "bank_details", "payment_mode"}
-    has_all = required_keys.issubset(set(cfg.keys())) if ok else False
-    plans = cfg.get("plans", {}) if ok else {}
-    has_3_plans = {"monthly", "quarterly", "yearly"}.issubset(plans.keys())
-    log("A1. GET /admin/subscription/config returns full shape",
-        ok and has_all and has_3_plans,
-        f"status={r.status_code}, keys={sorted(cfg.keys()) if ok else 'N/A'}, plans={list(plans.keys())}")
-except Exception as e:
-    log("A1. GET /admin/subscription/config returns full shape", False, str(e))
+async def run():
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        admin_tok = await login(client, *ADMIN)
+        doctor_tok = await login(client, *DOCTOR)
+        demo_tok = await login(client, *DEMO)
+        stylist_tok = await login(client, *STYLIST)  # noqa: F841
 
-# A.2
-try:
-    body = {
-        "enabled": True,
-        "free_trial_days": 7,
-        "plans": {
-            "monthly":   {"price": 599, "discount_pct": 0,  "enabled": True},
-            "quarterly": {"price": 1599, "discount_pct": 10, "enabled": True},
-            "yearly":    {"price": 5999, "discount_pct": 20, "enabled": True},
-        },
-        "bank_details": {
-            "account_name": "QueueLive Pvt Ltd",
-            "account_number": "1234567890",
-            "ifsc": "HDFC0001234",
-            "bank_name": "HDFC Bank",
-            "upi_id": "queuelive@hdfcbank",
-        },
-    }
-    r = requests.put(f"{API}/admin/subscription/config", headers=auth(admin_tok), json=body, timeout=20)
-    ok = r.status_code == 200
-    p = r.json() if ok else {}
-    checks = [
-        p.get("enabled") is True,
-        p.get("free_trial_days") == 7,
-        p.get("plans", {}).get("monthly", {}).get("price") == 599,
-        p.get("bank_details", {}).get("upi_id") == "queuelive@hdfcbank",
-    ]
-    log("A2. PUT /admin/subscription/config persists enabled/trial/prices/upi",
-        ok and all(checks),
-        f"status={r.status_code}, checks={checks}")
-except Exception as e:
-    log("A2. PUT /admin/subscription/config persists enabled/trial/prices/upi", False, str(e))
+        # Ensure the clinic has availability so customer can book — enable Full day shift if all disabled
+        svc = await client.get(f"{API}/services/{SVC_CLINIC}")
+        if svc.status_code == 200:
+            sj = svc.json()
+            shifts = sj.get("shifts") or []
+            if not any(s.get("enabled") for s in shifts):
+                # Reset to single Full-day enabled shift, slot_minutes 15, no unavailable dates
+                await client.post(f"{API}/services/{SVC_CLINIC}/availability",
+                                  json={"shifts": [{"label": "Full day", "start": "09:00",
+                                                    "end": "17:00", "enabled": True,
+                                                    "slot_minutes": 15}],
+                                        "slot_minutes": 15,
+                                        "unavailable_dates": [],
+                                        "unavailable_slots": {}},
+                                  headers=H(doctor_tok))
 
-# A.3
-try:
-    r = requests.put(f"{API}/admin/subscription/config",
-                     headers=auth(doctor_tok), json={"free_trial_days": 30}, timeout=20)
-    log("A3. Non-admin PUT /admin/subscription/config → 403",
-        r.status_code == 403, f"status={r.status_code}")
-except Exception as e:
-    log("A3. Non-admin PUT /admin/subscription/config → 403", False, str(e))
+        me_r = await client.get(f"{API}/auth/me", headers=H(demo_tok))
+        demo_user_id = me_r.json().get("user_id") if me_r.status_code == 200 else None
+        doc_me = await client.get(f"{API}/auth/me", headers=H(doctor_tok))
+        doctor_user_id = doc_me.json().get("user_id") if doc_me.status_code == 200 else None
+        rec("login/ids", bool(demo_user_id and doctor_user_id),
+            f"demo={demo_user_id}, doctor={doctor_user_id}")
 
-# Clean subscriptions and promo code for determinism
-db.subscriptions.delete_many({"user_id": {"$in": [doctor_me.get("user_id"), stylist_me.get("user_id")]}})
-db.promo_codes.delete_many({"code": "TEST50"})
-print("[info] cleaned existing subscriptions for doctor/stylist and TEST50 promo\n")
+        # =========================================================
+        # PART A — Notifications
+        # =========================================================
+        pre = await list_notifications(client, demo_tok)
+        rec("A1 GET /notifications shape",
+            isinstance(pre.get("notifications"), list) and isinstance(pre.get("unread_count"), int),
+            f"count={len(pre['notifications'])}, unread={pre['unread_count']}")
 
-# A.4a
-try:
-    r = requests.get(f"{API}/subscription/mine", headers=auth(doctor_tok), timeout=20)
-    body = r.json() if r.status_code == 200 else {}
-    ok = (r.status_code == 200 and body.get("applicable") is True
-          and body.get("subscription", {}).get("status") == "trial"
-          and body.get("subscription", {}).get("days_left", 0) > 0)
-    log("A4a. Doctor(staff) /subscription/mine → applicable, auto-trial, days_left>0",
-        ok,
-        f"status={r.status_code}, applicable={body.get('applicable')}, "
-        f"sub.status={body.get('subscription',{}).get('status')}, "
-        f"days_left={body.get('subscription',{}).get('days_left')}")
-except Exception as e:
-    log("A4a. Doctor staff subscription.mine", False, str(e))
+        if len(pre["notifications"]) == 0:
+            try:
+                date_s, time_s = await pick_future_slot(client, SVC_CLINIC, demo_tok)
+                rb = await client.post(f"{API}/appointments",
+                                       json={"service_id": SVC_CLINIC, "scheduled_date": date_s,
+                                             "scheduled_time": time_s, "phone": "+15551112222"},
+                                       headers=H(demo_tok))
+                if rb.status_code == 200:
+                    aid = rb.json()["appointment_id"]
+                    await client.delete(f"{API}/appointments/{aid}", headers=H(demo_tok))
+                pre = await list_notifications(client, demo_tok)
+            except Exception as e:
+                rec("A1 seed booking for notif", False, str(e))
+        rec("A1b has at least 1 notification",
+            len(pre["notifications"]) >= 1, f"got {len(pre['notifications'])}")
 
-# A.4b
-try:
-    r = requests.get(f"{API}/subscription/mine", headers=auth(customer_tok), timeout=20)
-    body = r.json() if r.status_code == 200 else {}
-    log("A4b. Customer /subscription/mine → applicable:false",
-        r.status_code == 200 and body.get("applicable") is False,
-        f"status={r.status_code}, body={body}")
-except Exception as e:
-    log("A4b. Customer subscription.mine", False, str(e))
+        # A2 mark single read
+        unread_items = [n for n in pre["notifications"] if not n.get("read")]
+        if not unread_items:
+            try:
+                date_s, time_s = await pick_future_slot(client, SVC_CLINIC, demo_tok)
+                rb = await client.post(f"{API}/appointments",
+                                       json={"service_id": SVC_CLINIC, "scheduled_date": date_s,
+                                             "scheduled_time": time_s, "phone": "+15551112222"},
+                                       headers=H(demo_tok))
+                if rb.status_code == 200:
+                    aid = rb.json()["appointment_id"]
+                    await client.delete(f"{API}/appointments/{aid}", headers=H(demo_tok))
+            except Exception:
+                pass
+            pre = await list_notifications(client, demo_tok)
+            unread_items = [n for n in pre["notifications"] if not n.get("read")]
 
-def days_between(iso_str, ref=None):
-    ref = ref or datetime.now(timezone.utc)
-    try:
-        dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
-    except Exception:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return (dt - ref).total_seconds() / 86400.0
+        unread_before = pre["unread_count"]
+        if unread_items:
+            target = unread_items[0]
+            r = await client.post(f"{API}/notifications/{target['notification_id']}/read",
+                                  headers=H(demo_tok))
+            post = await list_notifications(client, demo_tok)
+            found = next((n for n in post["notifications"]
+                          if n["notification_id"] == target["notification_id"]), None)
+            ok = (r.status_code == 200
+                  and found is not None and found.get("read") is True
+                  and post["unread_count"] == max(0, unread_before - 1))
+            rec("A2 mark single read decrements unread_count", ok,
+                f"unread {unread_before}->{post['unread_count']}, read={found and found.get('read')}")
+        else:
+            rec("A2 mark single read", False, "no unread notification available")
 
-# A.5a monthly
-try:
-    r = requests.post(f"{API}/subscription/subscribe",
-                      headers=auth(doctor_tok), json={"plan": "monthly"}, timeout=20)
-    body = r.json() if r.status_code == 200 else {}
-    d = days_between(body.get("expires_at", ""))
-    ok = r.status_code == 200 and body.get("ok") is True and body.get("payment") and d is not None and 29.0 <= d <= 30.5
-    log("A5a. Subscribe monthly → active, expires_at ~30 days", ok,
-        f"status={r.status_code}, days={d}, payment={bool(body.get('payment'))}")
-    r2 = requests.get(f"{API}/subscription/mine", headers=auth(doctor_tok), timeout=20)
-    b2 = r2.json() if r2.status_code == 200 else {}
-    ok2 = (b2.get("subscription", {}).get("status") == "active" and
-           b2.get("subscription", {}).get("plan") == "monthly")
-    log("A5b. After subscribe monthly, /subscription/mine shows active, monthly",
-        ok2, f"status={b2.get('subscription',{}).get('status')}, plan={b2.get('subscription',{}).get('plan')}")
-except Exception as e:
-    log("A5. Subscribe monthly", False, str(e))
+        # A3 read-all
+        r = await client.post(f"{API}/notifications/read-all", headers=H(demo_tok))
+        post = await list_notifications(client, demo_tok)
+        all_read = all(n.get("read") for n in post["notifications"])
+        rec("A3 read-all marks all read",
+            r.status_code == 200 and all_read and post["unread_count"] == 0,
+            f"unread={post['unread_count']}, all_read={all_read}")
 
-# A.5c quarterly
-try:
-    r = requests.post(f"{API}/subscription/subscribe",
-                      headers=auth(stylist_tok), json={"plan": "quarterly"}, timeout=20)
-    body = r.json() if r.status_code == 200 else {}
-    d = days_between(body.get("expires_at", ""))
-    ok = r.status_code == 200 and d is not None and 89.0 <= d <= 90.5
-    log("A5c. Subscribe quarterly (stylist) → ~90 days", ok, f"status={r.status_code}, days={d}")
-except Exception as e:
-    log("A5c. Subscribe quarterly", False, str(e))
+        # A4 delete
+        if post["notifications"]:
+            victim = post["notifications"][0]["notification_id"]
+            before_len = len(post["notifications"])
+            r = await client.delete(f"{API}/notifications/{victim}", headers=H(demo_tok))
+            post2 = await list_notifications(client, demo_tok)
+            still = any(n["notification_id"] == victim for n in post2["notifications"])
+            rec("A4 DELETE /notifications/{id}",
+                r.status_code == 200 and not still and len(post2["notifications"]) == before_len - 1,
+                f"len {before_len}->{len(post2['notifications'])}, still_present={still}")
+        else:
+            rec("A4 DELETE /notifications/{id}", False, "no notification to delete")
 
-# A.5d yearly
-try:
-    r = requests.post(f"{API}/subscription/subscribe",
-                      headers=auth(stylist_tok), json={"plan": "yearly"}, timeout=20)
-    body = r.json() if r.status_code == 200 else {}
-    d = days_between(body.get("expires_at", ""))
-    ok = r.status_code == 200 and d is not None and 364.0 <= d <= 366.0
-    log("A5d. Subscribe yearly (stylist) → ~365 days", ok, f"status={r.status_code}, days={d}")
-except Exception as e:
-    log("A5d. Subscribe yearly", False, str(e))
-
-# A.6 Re-subscribe when already active — succeeds
-try:
-    r1 = requests.get(f"{API}/subscription/mine", headers=auth(doctor_tok), timeout=20)
-    before_exp = r1.json().get("subscription", {}).get("expires_at")
-    r = requests.post(f"{API}/subscription/subscribe",
-                      headers=auth(doctor_tok), json={"plan": "monthly"}, timeout=20)
-    body = r.json() if r.status_code == 200 else {}
-    after_exp = body.get("expires_at")
-    ok = r.status_code == 200 and body.get("ok") is True and after_exp
-    log("A6. Re-subscribe while active succeeds (sets new expires_at)", ok,
-        f"status={r.status_code}, before={before_exp}, after={after_exp}")
-except Exception as e:
-    log("A6. Re-subscribe", False, str(e))
-
-# A.7 Promo flow
-try:
-    rc = requests.post(f"{API}/admin/promos", headers=auth(admin_tok),
-                       json={"code": "TEST50", "discount_pct": 50, "max_uses": 5}, timeout=20)
-    ok_create = rc.status_code == 200
-    created = rc.json() if ok_create else {}
-    log("A7a. Admin POST /admin/promos (TEST50, 50%, max_uses=5) → 200",
-        ok_create and created.get("uses_count") == 0,
-        f"status={rc.status_code}, uses_count={created.get('uses_count')}")
-
-    rsub = requests.post(f"{API}/subscription/subscribe",
-                        headers=auth(stylist_tok),
-                        json={"plan": "monthly", "promo_code": "TEST50"}, timeout=20)
-    body = rsub.json() if rsub.status_code == 200 else {}
-    # base 599, plan disc 0, promo 50 → 299.5
-    expected = 599 * (1 - 0/100) * 0.5
-    amount = body.get("payment", {}).get("amount") if body.get("payment") else None
-    ok_amt = rsub.status_code == 200 and amount is not None and abs(amount - expected) < 0.01
-    log(f"A7b. Subscribe monthly w/ TEST50 → amount == {expected}", ok_amt,
-        f"status={rsub.status_code}, amount={amount}")
-
-    rlist = requests.get(f"{API}/admin/promos", headers=auth(admin_tok), timeout=20)
-    promos = rlist.json() if rlist.status_code == 200 else []
-    p = next((x for x in promos if x.get("code") == "TEST50"), None)
-    ok_uses = bool(p) and p.get("uses_count") == 1
-    log("A7c. Promo TEST50 uses_count incremented to 1 (max_uses=5)", ok_uses,
-        f"uses_count={p.get('uses_count') if p else 'missing'}")
-except Exception as e:
-    log("A7. Promo flow", False, str(e))
-
-# A.8
-try:
-    r = requests.post(f"{API}/subscription/validate-promo",
-                      headers=auth(doctor_tok),
-                      json={"code": "NO_SUCH_PROMO", "plan": "monthly"}, timeout=20)
-    log("A8. /subscription/validate-promo invalid code → 400",
-        r.status_code == 400, f"status={r.status_code}, body={r.text[:120]}")
-except Exception as e:
-    log("A8. validate-promo invalid", False, str(e))
-
-# A.9
-try:
-    r1 = requests.delete(f"{API}/admin/promos/TEST50", headers=auth(doctor_tok), timeout=20)
-    ok1 = r1.status_code == 403
-    r2 = requests.delete(f"{API}/admin/promos/TEST50", headers=auth(admin_tok), timeout=20)
-    ok2 = r2.status_code == 200
-    log("A9. Non-admin DELETE promo → 403 & admin DELETE → 200",
-        ok1 and ok2, f"nonadmin={r1.status_code}, admin={r2.status_code}")
-except Exception as e:
-    log("A9. DELETE promo", False, str(e))
-
-# A.10 Extend
-try:
-    r_all = requests.get(f"{API}/admin/subscriptions", headers=auth(admin_tok), timeout=20)
-    subs = r_all.json() if r_all.status_code == 200 else []
-    doc_sub = next((s for s in subs if s.get("user_id") == doctor_me.get("user_id")), None)
-    before_exp = doc_sub.get("expires_at") if doc_sub else None
-    sub_id = doc_sub.get("subscription_id") if doc_sub else None
-    r = requests.post(f"{API}/admin/subscriptions/{sub_id}/extend",
-                      headers=auth(admin_tok), json={"days": 14}, timeout=20)
-    ok1 = r.status_code == 200
-    r_all2 = requests.get(f"{API}/admin/subscriptions", headers=auth(admin_tok), timeout=20)
-    doc_sub2 = next((s for s in r_all2.json() if s.get("subscription_id") == sub_id), None)
-    after_exp = doc_sub2.get("expires_at") if doc_sub2 else None
-    def _parse(s):
-        if not s: return None
+        # A5 WS bad token -> close 1008
         try:
-            dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
-            if dt.tzinfo is None: dt = dt.replace(tzinfo=timezone.utc)
-            return dt
-        except Exception:
-            return None
-    b = _parse(before_exp); a = _parse(after_exp)
-    delta_days = (a - b).total_seconds()/86400 if a and b else None
-    ok2 = delta_days is not None and 13.5 <= delta_days <= 14.5
-    log("A10. POST /admin/subscriptions/{id}/extend days=14 extends by ~14d",
-        ok1 and ok2, f"status={r.status_code}, delta_days={delta_days}")
-except Exception as e:
-    log("A10. extend subscription", False, str(e))
+            ws_url = f"{WS_BASE}/api/ws/notifications?token=BAD"
+            try:
+                async with websockets.connect(ws_url, open_timeout=10) as w:
+                    try:
+                        await asyncio.wait_for(w.recv(), timeout=5)
+                        rec("A5 WS bad token closes 1008", False, "server did not close")
+                    except websockets.ConnectionClosed as cc:
+                        rec("A5 WS bad token closes 1008", cc.code == 1008, f"code={cc.code}")
+                    except asyncio.TimeoutError:
+                        rec("A5 WS bad token closes 1008", False, "recv timeout (not closed)")
+            except websockets.ConnectionClosed as cc:
+                rec("A5 WS bad token closes 1008", cc.code == 1008, f"code={cc.code}")
+        except Exception as e:
+            rec("A5 WS bad token closes 1008", False, f"exc {type(e).__name__}: {e}")
 
-# A.11 Master toggle OFF
-try:
-    r = requests.put(f"{API}/admin/subscription/config",
-                     headers=auth(admin_tok), json={"enabled": False}, timeout=20)
-    ok_put = r.status_code == 200 and r.json().get("enabled") is False
-    r2 = requests.get(f"{API}/subscription/mine", headers=auth(doctor_tok), timeout=20)
-    body = r2.json() if r2.status_code == 200 else {}
-    ok_mine_off = (r2.status_code == 200 and body.get("applicable") is True
-                   and body.get("enabled") is False)
-    db.services.update_one({"service_id": DOCTOR_SVC}, {"$set": {"status": "running"}})
-    r3 = requests.get(f"{API}/services/{DOCTOR_SVC}", headers=auth(doctor_tok), timeout=20)
-    svc = r3.json() if r3.status_code == 200 else {}
-    ok_service_open = r3.status_code == 200 and svc.get("status") == "running"
-    log("A11. Toggle OFF: /mine.enabled=false & service stays running (no enforcement)",
-        ok_put and ok_mine_off and ok_service_open,
-        f"put_ok={ok_put}, mine.enabled={body.get('enabled')}, service.status={svc.get('status')}")
-except Exception as e:
-    log("A11. Master toggle OFF", False, str(e))
+        # A6 WS valid token -> hello
+        try:
+            ws_url = f"{WS_BASE}/api/ws/notifications?token={demo_tok}"
+            async with websockets.connect(ws_url, open_timeout=10) as w:
+                try:
+                    msg = await asyncio.wait_for(w.recv(), timeout=5)
+                    data = json.loads(msg)
+                    ok = data.get("type") == "hello" and "unread_count" in data
+                    rec("A6 WS valid token -> hello", ok, f"msg={data}")
+                except asyncio.TimeoutError:
+                    rec("A6 WS valid token -> hello", False, "no message in 5s")
+        except Exception as e:
+            rec("A6 WS valid token -> hello", False, f"exc {type(e).__name__}: {e}")
 
-# A.12 Master toggle ON + expired sub → auto-close; re-subscribe → running
-try:
-    rput = requests.put(f"{API}/admin/subscription/config",
-                        headers=auth(admin_tok), json={"enabled": True}, timeout=20)
-    assert rput.status_code == 200 and rput.json().get("enabled") is True
+        # A7 Book -> both customer + owner get notifications
+        cust_before = await list_notifications(client, demo_tok)  # noqa: F841
+        staff_before = await list_notifications(client, doctor_tok)  # noqa: F841
+        date_s, time_s = await pick_future_slot(client, SVC_CLINIC, demo_tok)
+        rb = await client.post(f"{API}/appointments",
+                               json={"service_id": SVC_CLINIC, "scheduled_date": date_s,
+                                     "scheduled_time": time_s, "phone": "+15551112222"},
+                               headers=H(demo_tok))
+        if rb.status_code != 200:
+            rec("A7 book appt", False, f"{rb.status_code} {rb.text}")
+            return
+        appt = rb.json()
+        appt_id = appt["appointment_id"]
+        await asyncio.sleep(0.3)
+        cust_after = await list_notifications(client, demo_tok)
+        staff_after = await list_notifications(client, doctor_tok)
+        cust_new = [n for n in cust_after["notifications"]
+                    if n.get("type") == "booking_confirmed"
+                    and n.get("data", {}).get("appointment_id") == appt_id]
+        staff_new = [n for n in staff_after["notifications"]
+                     if n.get("type") == "booking_new"
+                     and n.get("data", {}).get("appointment_id") == appt_id]
+        rec("A7 customer gets booking_confirmed", len(cust_new) >= 1,
+            f"matched={len(cust_new)}")
+        rec("A7 owner gets booking_new", len(staff_new) >= 1,
+            f"matched={len(staff_new)}")
 
-    db.subscriptions.update_one({"user_id": doctor_me.get("user_id")},
-                                {"$set": {"status": "expired"}})
-    db.services.update_one({"service_id": DOCTOR_SVC}, {"$set": {"status": "running"}})
+        # A11 mock email log check
+        await asyncio.sleep(0.3)
+        email_ok = False
+        for path in ("/var/log/supervisor/backend.err.log",
+                     "/var/log/supervisor/backend.out.log"):
+            try:
+                with open(path, "r") as f:
+                    tail = f.readlines()[-600:]
+                if "[MOCK EMAIL]" in "".join(tail):
+                    email_ok = True
+                    break
+            except Exception:
+                pass
+        rec("A11 server log contains [MOCK EMAIL]", email_ok, "")
 
-    r3 = requests.get(f"{API}/services/{DOCTOR_SVC}", headers=auth(doctor_tok), timeout=20)
-    r3b = requests.get(f"{API}/services/{DOCTOR_SVC}", headers=auth(doctor_tok), timeout=20)
-    svc_after = r3b.json() if r3b.status_code == 200 else {}
-    ok_closed = svc_after.get("status") == "closed"
-    log("A12a. Master ON + expired sub → GET /services/{id} closes service (closed)",
-        ok_closed, f"after={svc_after.get('status')}")
+        # A8 cancel by customer -> staff notif
+        rc = await client.delete(f"{API}/appointments/{appt_id}", headers=H(demo_tok))
+        await asyncio.sleep(0.3)
+        staff_after = await list_notifications(client, doctor_tok)
+        cancelled = [n for n in staff_after["notifications"]
+                     if n.get("type") == "booking_cancelled_by_customer"
+                     and n.get("data", {}).get("appointment_id") == appt_id]
+        rec("A8 staff gets booking_cancelled_by_customer",
+            rc.status_code == 200 and len(cancelled) >= 1,
+            f"cancel_status={rc.status_code}, matched={len(cancelled)}")
 
-    rsub = requests.post(f"{API}/subscription/subscribe",
-                         headers=auth(doctor_tok), json={"plan": "monthly"}, timeout=20)
-    ok_sub = rsub.status_code == 200
-    r4 = requests.get(f"{API}/services/{DOCTOR_SVC}", headers=auth(doctor_tok), timeout=20)
-    svc2 = r4.json() if r4.status_code == 200 else {}
-    ok_open = svc2.get("status") == "running"
-    log("A12b. After subscribe, service.status == running",
-        ok_sub and ok_open, f"sub_status={rsub.status_code}, svc.status={svc2.get('status')}")
-except Exception as e:
-    log("A12. auto-close + reopen", False, str(e))
+        # A9 staff cancels -> customer notif
+        date_s, time_s = await pick_future_slot(client, SVC_CLINIC, demo_tok)
+        rb = await client.post(f"{API}/appointments",
+                               json={"service_id": SVC_CLINIC, "scheduled_date": date_s,
+                                     "scheduled_time": time_s, "phone": "+15551112222"},
+                               headers=H(demo_tok))
+        if rb.status_code != 200:
+            rec("A9 create appt for staff-cancel", False, f"{rb.status_code} {rb.text}")
+        else:
+            appt_id2 = rb.json()["appointment_id"]
+            rc = await client.delete(f"{API}/appointments/{appt_id2}", headers=H(doctor_tok))
+            await asyncio.sleep(0.3)
+            cust_after = await list_notifications(client, demo_tok)
+            cbs = [n for n in cust_after["notifications"]
+                   if n.get("type") == "booking_cancelled_by_staff"
+                   and n.get("data", {}).get("appointment_id") == appt_id2]
+            rec("A9 customer gets booking_cancelled_by_staff",
+                rc.status_code == 200 and len(cbs) >= 1,
+                f"cancel_status={rc.status_code}, matched={len(cbs)}")
 
-# =====================================================================
-# PART B — Regression
-# =====================================================================
-print(); print("="*70); print("PART B — REGRESSION"); print("="*70)
+        # A10 reschedule by customer -> staff notif
+        date_s, time_s = await pick_future_slot(client, SVC_CLINIC, demo_tok)
+        rb = await client.post(f"{API}/appointments",
+                               json={"service_id": SVC_CLINIC, "scheduled_date": date_s,
+                                     "scheduled_time": time_s, "phone": "+15551112222"},
+                               headers=H(demo_tok))
+        if rb.status_code != 200:
+            rec("A10 create appt for reschedule", False, f"{rb.status_code} {rb.text}")
+        else:
+            appt_id3 = rb.json()["appointment_id"]
+            try:
+                new_date, new_time = await pick_future_slot(
+                    client, SVC_CLINIC, demo_tok, exclude=(date_s, time_s))
+            except Exception:
+                new_date, new_time = date_s, time_s
+            rr = await client.post(f"{API}/appointments/{appt_id3}/reschedule",
+                                   json={"scheduled_date": new_date,
+                                         "scheduled_time": new_time},
+                                   headers=H(demo_tok))
+            await asyncio.sleep(0.3)
+            staff_after = await list_notifications(client, doctor_tok)
+            resched = [n for n in staff_after["notifications"]
+                       if n.get("type") == "booking_rescheduled"
+                       and n.get("data", {}).get("appointment_id") == appt_id3]
+            rec("A10 staff gets booking_rescheduled",
+                rr.status_code == 200 and len(resched) >= 1,
+                f"reschedule_status={rr.status_code}, matched={len(resched)}")
+            await client.delete(f"{API}/appointments/{appt_id3}", headers=H(demo_tok))
 
-# B.1 Book appointment
-try:
-    def find_slot():
-        today = datetime.now(timezone.utc).date()
-        for i in range(2, 30):
-            d = today + timedelta(days=i)
-            date_str = d.isoformat()
-            r = requests.get(f"{API}/services/{DOCTOR_SVC}/slots",
-                             headers=auth(customer_tok), params={"date": date_str}, timeout=20)
-            if r.status_code == 200:
-                body = r.json()
-                if body.get("available"):
-                    av = [s for s in body.get("slots", []) if s.get("available") and not s.get("booked")]
-                    if av:
-                        return date_str, av[0]["time"]
-        return None, None
-    date_str, slot_time = find_slot()
-    if date_str:
-        r = requests.post(f"{API}/appointments",
-                          headers=auth(customer_tok),
-                          json={"service_id": DOCTOR_SVC,
-                                "scheduled_date": date_str,
-                                "scheduled_time": slot_time}, timeout=20)
-        ok = r.status_code == 200 and r.json().get("status") in ("scheduled", "waiting")
-        appt_id = r.json().get("appointment_id") if ok else None
-        log("B1. Customer books appointment → 200",
-            ok, f"status={r.status_code}, date={date_str} time={slot_time}, appt={appt_id}")
-        if appt_id:
-            requests.post(f"{API}/appointments/{appt_id}/cancel",
-                          headers=auth(customer_tok), timeout=20)
-    else:
-        log("B1. Customer book appointment", False, "no available slot within 30 days")
-except Exception as e:
-    log("B1. Book appointment", False, str(e))
+        # =========================================================
+        # PART B — Admin broadcast
+        # =========================================================
+        title_all = f"SWIQ Test All {int(_time.time())}"
+        rb = await client.post(f"{API}/admin/broadcast",
+                               json={"role": "all", "title": title_all, "message": "Hi"},
+                               headers=H(admin_tok))
+        ok = rb.status_code == 200 and rb.json().get("ok") is True and rb.json().get("sent", 0) > 0
+        rec("B12 POST /admin/broadcast role=all",
+            ok, f"{rb.status_code} {rb.json() if rb.status_code == 200 else rb.text}")
 
-# B.2 QR lookup
-try:
-    r = requests.get(f"{API}/services/{DOCTOR_SVC}", headers=auth(customer_tok), timeout=20)
-    code = r.json().get("client_code") if r.status_code == 200 else None
-    if code:
-        r2 = requests.get(f"{API}/services/by-code/{code}", headers=auth(customer_tok), timeout=20)
-        body = r2.json() if r2.status_code == 200 else {}
-        log("B2. /services/by-code/{code} returns correct service",
-            r2.status_code == 200 and body.get("service_id") == DOCTOR_SVC,
-            f"status={r2.status_code}, svc_id={body.get('service_id')}")
-    else:
-        log("B2. /services/by-code/{code}", False, "no client_code on service")
-except Exception as e:
-    log("B2. by-code lookup", False, str(e))
+        await asyncio.sleep(0.3)
+        cust_after = await list_notifications(client, demo_tok)
+        found_bc = [n for n in cust_after["notifications"]
+                    if n.get("type") == "broadcast" and n.get("title") == title_all]
+        rec("B13 Customer sees broadcast w/ matching title",
+            len(found_bc) >= 1, f"matched={len(found_bc)}")
 
-# B.3 slots with date_shift_overrides + unavailable_slots
-try:
-    r0 = requests.get(f"{API}/services/{DOCTOR_SVC}", headers=auth(doctor_tok), timeout=20)
-    orig = r0.json()
-    test_date = (datetime.now(timezone.utc).date() + timedelta(days=8)).isoformat()
-    payload = {
-        "shifts": orig.get("shifts") or [{"label": "Full day", "start": "09:00", "end": "17:00", "enabled": True}],
-        "slot_minutes": orig.get("slot_minutes", 15),
-        "date_shift_overrides": {
-            test_date: [{"label": "Short", "start": "10:00", "end": "11:00", "enabled": True}]
-        },
-        "unavailable_slots": {test_date: ["10:15"]},
-        "unavailable_dates": orig.get("unavailable_dates", []),
-    }
-    r = requests.post(f"{API}/services/{DOCTOR_SVC}/availability",
-                      headers=auth(doctor_tok), json=payload, timeout=20)
-    ok_put = r.status_code == 200
-    rs = requests.get(f"{API}/services/{DOCTOR_SVC}/slots",
-                      headers=auth(customer_tok), params={"date": test_date}, timeout=20)
-    body = rs.json() if rs.status_code == 200 else {}
-    times = [s["time"] for s in body.get("slots", [])]
-    only_window = len(times) > 0 and all(t in ["10:00", "10:15", "10:30", "10:45"] for t in times)
-    has_blocked_1015 = any((s["time"] == "10:15" and s.get("blocked")) for s in body.get("slots", []))
-    log("B3. /slots honors date_shift_overrides & unavailable_slots",
-        ok_put and only_window and has_blocked_1015,
-        f"put={r.status_code}, times={times}, blocked_10:15={has_blocked_1015}")
-except Exception as e:
-    log("B3. slots overrides", False, str(e))
+        title_cust = f"SWIQ Test CustOnly {int(_time.time())}"
+        rb = await client.post(f"{API}/admin/broadcast",
+                               json={"role": "customer", "title": title_cust, "message": "Hi"},
+                               headers=H(admin_tok))
+        await asyncio.sleep(0.3)
+        cust_post = await list_notifications(client, demo_tok)
+        staff_post = await list_notifications(client, doctor_tok)
+        cust_has = any(n.get("type") == "broadcast" and n.get("title") == title_cust
+                       for n in cust_post["notifications"])
+        staff_has = any(n.get("type") == "broadcast" and n.get("title") == title_cust
+                        for n in staff_post["notifications"])
+        rec("B14 role=customer only hits customers",
+            rb.status_code == 200 and cust_has and not staff_has,
+            f"cust_has={cust_has}, staff_has={staff_has}")
 
-# B.4 Admin endpoints
-try:
-    r1 = requests.get(f"{API}/admin/stats", headers=auth(admin_tok), timeout=20)
-    ok1 = r1.status_code == 200 and all(k in r1.json() for k in ("users", "services", "appointments"))
-    r2 = requests.get(f"{API}/admin/clients/{DOCTOR_SVC}/overview", headers=auth(admin_tok), timeout=20)
-    ok2 = r2.status_code == 200 and "totals" in r2.json() and "today" in r2.json()
-    r3 = requests.get(f"{API}/admin/clients/{DOCTOR_SVC}/timeline?days=7", headers=auth(admin_tok), timeout=20)
-    body3 = r3.json() if r3.status_code == 200 else []
-    ok3 = r3.status_code == 200 and isinstance(body3, list) and len(body3) == 7
-    log("B4. admin /stats, overview, timeline?days=7 all 200 + shape",
-        ok1 and ok2 and ok3,
-        f"stats={r1.status_code}, overview={r2.status_code}, timeline={r3.status_code}(len={len(body3) if isinstance(body3,list) else 'N/A'})")
-except Exception as e:
-    log("B4. admin endpoints", False, str(e))
+        rb = await client.post(f"{API}/admin/broadcast",
+                               json={"role": "all", "title": "x", "message": "x"},
+                               headers=H(doctor_tok))
+        rec("B15 non-admin broadcast -> 403",
+            rb.status_code == 403, f"status={rb.status_code}")
 
-# B.5 availability persistence
-try:
-    rg = requests.get(f"{API}/services/{DOCTOR_SVC}", headers=auth(doctor_tok), timeout=20)
-    svc_cur = rg.json()
-    has_override = isinstance(svc_cur.get("date_shift_overrides"), dict) and len(svc_cur["date_shift_overrides"]) > 0
-    has_unavail_slots = isinstance(svc_cur.get("unavailable_slots"), dict) and len(svc_cur["unavailable_slots"]) > 0
-    log("B5. /availability persists date_shift_overrides + unavailable_slots",
-        has_override and has_unavail_slots,
-        f"overrides={list((svc_cur.get('date_shift_overrides') or {}).keys())}, "
-        f"unavail_slots={list((svc_cur.get('unavailable_slots') or {}).keys())}")
-except Exception as e:
-    log("B5. availability persistence", False, str(e))
+        # =========================================================
+        # PART C — CSV export
+        # =========================================================
+        r = await client.get(f"{API}/admin/export/customers.csv", headers=H(admin_tok))
+        ct = r.headers.get("content-type", "")
+        first_line = r.text.splitlines()[0] if r.text else ""
+        expected = ["user_id", "name", "email", "phone", "address", "appointment_count", "created_at"]
+        rec("C16 customers.csv header + CT",
+            r.status_code == 200 and "text/csv" in ct and all(c in first_line for c in expected),
+            f"status={r.status_code}, ct={ct}, header={first_line[:150]}")
 
-# B.6 require_owner_or_admin blocks assistant
-try:
-    nurse_email = "nurse_test_subs@queuelive.com"
-    db.users.delete_many({"email": nurse_email})
-    rc = requests.post(f"{API}/admin/users", headers=auth(admin_tok),
-                       json={"email": nurse_email, "password": "nurse1234",
-                             "name": "Nurse Test", "role": "staff",
-                             "staff_role": "assistant", "service_id": DOCTOR_SVC}, timeout=20)
-    ok_create = rc.status_code == 200
-    if ok_create:
-        nurse_tok = login(nurse_email, "nurse1234")
-        r = requests.post(f"{API}/services/{DOCTOR_SVC}/availability",
-                          headers=auth(nurse_tok), json={"name": "HackedName"}, timeout=20)
-        ok_blocked = r.status_code == 403
-        log("B6. require_owner_or_admin blocks assistant updating /availability (403)",
-            ok_blocked, f"status={r.status_code}, detail={r.text[:120]}")
-        nurse_id = rc.json().get("user_id")
-        if nurse_id:
-            requests.delete(f"{API}/admin/users/{nurse_id}", headers=auth(admin_tok), timeout=20)
-    else:
-        log("B6. require_owner_or_admin blocks assistant", False,
-            f"could not create nurse: {rc.status_code}, {rc.text[:120]}")
-except Exception as e:
-    log("B6. require_owner_or_admin", False, str(e))
+        r = await client.get(f"{API}/admin/export/clients.csv", headers=H(admin_tok))
+        lines = r.text.splitlines() if r.status_code == 200 else []
+        header2 = lines[0] if lines else ""
+        rec("C17 clients.csv has service_name + data rows",
+            r.status_code == 200 and "text/csv" in r.headers.get("content-type", "")
+            and "service_name" in header2 and len(lines) >= 2,
+            f"status={r.status_code}, rows={max(0, len(lines)-1)}, header={header2[:150]}")
 
-# Cleanup: remove test overrides from availability
-try:
-    requests.post(f"{API}/services/{DOCTOR_SVC}/availability",
-                  headers=auth(doctor_tok),
-                  json={"date_shift_overrides": {}, "unavailable_slots": {}},
-                  timeout=20)
-except Exception:
-    pass
+        r = await client.get(f"{API}/admin/export/appointments.csv", headers=H(admin_tok))
+        lines = r.text.splitlines() if r.status_code == 200 else []
+        header3 = lines[0] if lines else ""
+        must = ["appointment_id", "service_name", "user_name", "status", "scheduled_date", "scheduled_time"]
+        rec("C18 appointments.csv header + data rows",
+            r.status_code == 200 and "text/csv" in r.headers.get("content-type", "")
+            and all(c in header3 for c in must) and len(lines) >= 2,
+            f"status={r.status_code}, rows={max(0, len(lines)-1)}, header={header3[:150]}")
 
-# FINAL — reset enabled=false
-try:
-    r = requests.put(f"{API}/admin/subscription/config",
-                     headers=auth(admin_tok), json={"enabled": False}, timeout=20)
-    ok = r.status_code == 200 and r.json().get("enabled") is False
-    log("FINAL. Reset subscription config enabled=false", ok,
-        f"status={r.status_code}, enabled={r.json().get('enabled')}")
-    db.services.update_one({"service_id": DOCTOR_SVC}, {"$set": {"status": "running"}})
-    db.services.update_one({"service_id": STYLIST_SVC}, {"$set": {"status": "running"}})
-except Exception as e:
-    log("FINAL. Reset subscription config enabled=false", False, str(e))
+        r = await client.get(f"{API}/admin/export/customers.csv", headers=H(doctor_tok))
+        rec("C19 non-admin export -> 403", r.status_code == 403, f"status={r.status_code}")
 
-# Summary
-print(); print("="*70)
-passed = sum(1 for _, ok, _ in results if ok)
-total = len(results)
-print(f"SUMMARY: {passed}/{total} PASS")
-for name, ok, detail in results:
-    if not ok:
-        print(f"  FAIL  {name}  -- {detail}")
-sys.exit(0 if passed == total else 1)
+        r = await client.get(f"{API}/admin/export/foo.csv", headers=H(admin_tok))
+        rec("C20 invalid kind -> 400", r.status_code == 400, f"status={r.status_code}")
+
+        # =========================================================
+        # PART D — Regression
+        # =========================================================
+        date_s, time_s = await pick_future_slot(client, SVC_CLINIC, demo_tok)
+        rb = await client.post(f"{API}/appointments",
+                               json={"service_id": SVC_CLINIC, "scheduled_date": date_s,
+                                     "scheduled_time": time_s, "phone": "+15551112222"},
+                               headers=H(demo_tok))
+        ap = rb.json() if rb.status_code == 200 else {}
+        keys_ok = all(k in ap for k in ["appointment_id", "service_id", "user_id", "status", "queue_number"])
+        rec("D21 book appt returns Appointment",
+            rb.status_code == 200 and keys_ok,
+            f"status={rb.status_code}, keys_ok={keys_ok}")
+        if rb.status_code == 200:
+            await client.delete(f"{API}/appointments/{ap['appointment_id']}", headers=H(demo_tok))
+
+        r = await client.get(f"{API}/subscription/mine", headers=H(doctor_tok))
+        js = r.json() if r.status_code == 200 else {}
+        rec("D22 /subscription/mine (doctor)",
+            r.status_code == 200 and "applicable" in js,
+            f"status={r.status_code}, keys={list(js.keys())[:8]}")
+
+        try:
+            ws_url = f"{WS_BASE}/api/ws/queue/{SVC_CLINIC}"
+            async with websockets.connect(ws_url, open_timeout=10) as w:
+                msg = await asyncio.wait_for(w.recv(), timeout=5)
+                d = json.loads(msg)
+                rec("D23 /ws/queue initial snapshot",
+                    d.get("type") == "queue_update" and "data" in d,
+                    f"type={d.get('type')}")
+        except Exception as e:
+            rec("D23 /ws/queue initial snapshot", False, f"{type(e).__name__}: {e}")
+
+        r = await client.get(f"{API}/admin/stats", headers=H(admin_tok))
+        js = r.json() if r.status_code == 200 else {}
+        has_shape = isinstance(js.get("users"), dict) and isinstance(js.get("appointments"), dict)
+        rec("D24 /admin/stats returns shape",
+            r.status_code == 200 and has_shape,
+            f"status={r.status_code}, users_keys={list(js.get('users', {}).keys())[:5]}")
+
+        r = await client.post(f"{API}/services/{SVC_CLINIC}/availability",
+                              json={"name": "City Health Clinic"}, headers=H(doctor_tok))
+        rec("D25a Owner PATCH availability",
+            r.status_code == 200, f"status={r.status_code}")
+
+        import random
+        asst_email = f"tester_asst_{random.randint(1000, 9999)}@queuelive.com"
+        r = await client.post(f"{API}/admin/users",
+                              json={"name": "Assistant Test", "email": asst_email,
+                                    "password": "asstpass123", "role": "staff",
+                                    "staff_role": "assistant", "service_id": SVC_CLINIC},
+                              headers=H(admin_tok))
+        if r.status_code != 200:
+            rec("D25b (assistant created)", False, f"{r.status_code} {r.text}")
+        else:
+            asst_id = r.json().get("user_id")
+            asst_tok = await login(client, asst_email, "asstpass123")
+            r2 = await client.post(f"{API}/services/{SVC_CLINIC}/availability",
+                                   json={"name": "Hacked by assistant"},
+                                   headers=H(asst_tok))
+            rec("D25b Assistant PATCH availability -> 403",
+                r2.status_code == 403, f"status={r2.status_code}")
+            await client.delete(f"{API}/admin/users/{asst_id}", headers=H(admin_tok))
+
+
+def main():
+    asyncio.run(run())
+    total = len(results)
+    passed = sum(1 for r in results if r["ok"])
+    failed = total - passed
+    print("\n" + "=" * 70)
+    print(f"TOTAL: {total}  |  PASS: {passed}  |  FAIL: {failed}")
+    print("=" * 70)
+    if failed:
+        print("FAILURES:")
+        for r in results:
+            if not r["ok"]:
+                print(f"  - {r['name']}: {r['info']}")
+
+
+if __name__ == "__main__":
+    main()

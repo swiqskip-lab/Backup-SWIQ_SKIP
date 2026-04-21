@@ -4,6 +4,7 @@ import { Stack, useRouter, useSegments } from 'expo-router';
 import { AuthProvider, useAuth } from '../auth';
 import { ActivityIndicator, View } from 'react-native';
 import { COLORS } from '../theme';
+import { NotificationsProvider } from '../components/NotificationsProvider';
 
 function AuthGate({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
@@ -52,16 +53,20 @@ export default function RootLayout() {
   return (
     <SafeAreaProvider>
       <AuthProvider>
-        <AuthGate>
-          <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: COLORS.background } }}>
-            <Stack.Screen name="splash" options={{ animation: 'fade' }} />
-            <Stack.Screen name="(tabs)" />
-            <Stack.Screen name="admin" />
-            <Stack.Screen name="login" />
-            <Stack.Screen name="register" />
-            <Stack.Screen name="service/[id]" options={{ presentation: 'card' }} />
-          </Stack>
-        </AuthGate>
+        <NotificationsProvider>
+          <AuthGate>
+            <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: COLORS.background } }}>
+              <Stack.Screen name="splash" options={{ animation: 'fade' }} />
+              <Stack.Screen name="(tabs)" />
+              <Stack.Screen name="admin" />
+              <Stack.Screen name="login" />
+              <Stack.Screen name="register" />
+              <Stack.Screen name="service/[id]" options={{ presentation: 'card' }} />
+              <Stack.Screen name="notifications" options={{ presentation: 'card' }} />
+              <Stack.Screen name="subscription" options={{ presentation: 'card' }} />
+            </Stack>
+          </AuthGate>
+        </NotificationsProvider>
       </AuthProvider>
     </SafeAreaProvider>
   );

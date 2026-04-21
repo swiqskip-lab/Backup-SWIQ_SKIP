@@ -225,6 +225,130 @@ async def require_admin(user: User = Depends(get_current_user)) -> User:
         raise HTTPException(403, "Admin only")
     return user
 
+
+# ============ NOTIFICATIONS ============
+class UserWSManager:
+    """Per-user WebSocket channel for live notifications."""
+    def __init__(self):
+        self.active: Dict[str, Set[WebSocket]] = {}
+        self.lock = asyncio.Lock()
+
+    async def connect(self, user_id: str, ws: WebSocket):
+        await ws.accept()
+        async with self.lock:
+            self.active.setdefault(user_id, set()).add(ws)
+
+    async def disconnect(self, user_id: str, ws: WebSocket):
+        async with self.lock:
+            if user_id in self.active:
+                self.active[user_id].discard(ws)
+                if not self.active[user_id]:
+                    del self.active[user_id]
+
+    async def push(self, user_id: str, payload: dict):
+        conns = list(self.active.get(user_id, []))
+        for ws in conns:
+            try:
+                await ws.send_text(json.dumps(payload, default=str))
+            except Exception:
+                pass
+
+user_ws = UserWSManager()
+
+async def create_notification(user_id: str, ntype: str, title: str, message: str, data: Optional[Dict] = None) -> Dict:
+    if not user_id or str(user_id).startswith("walkin_"):
+        return {}
+    doc = {
+        "notification_id": f"ntf_{uuid.uuid4().hex[:10]}",
+        "user_id": user_id,
+        "type": ntype,
+        "title": title,
+        "message": message,
+        "data": data or {},
+        "read": False,
+        "created_at": datetime.now(timezone.utc),
+    }
+    await db.notifications.insert_one(doc.copy())
+    doc.pop("_id", None)
+    await user_ws.push(user_id, {"type": "notification", "data": doc})
+    return doc
+
+# ============ MOCK EMAIL ============
+def send_email_mock(to: str, subject: str, body: str) -> None:
+    """Logs a nicely formatted email to the server console.
+    Swap with Resend/SendGrid by replacing this function's body."""
+    if not to:
+        return
+    logger.info(
+        "\n" + "=" * 68 +
+        f"\n📧 [MOCK EMAIL]  To: {to}" +
+        f"\n    Subject: {subject}" +
+        "\n" + "-" * 68 +
+        f"\n{body}" +
+        "\n" + "=" * 68
+    )
+
+def to_12h(hhmm: Optional[str]) -> str:
+    """Convert 'HH:MM' (24h) → 'h:mm AM/PM'. Safe on None/empty."""
+    if not hhmm:
+        return ""
+    try:
+        h, m = hhmm.split(":")
+        hi = int(h); mi = int(m)
+        ampm = "PM" if hi >= 12 else "AM"
+        h12 = hi % 12 or 12
+        return f"{h12}:{mi:02d} {ampm}"
+    except Exception:
+        return hhmm
+
+def email_for_booking_customer(name: str, svc: str, date: str, time: str, token: int) -> tuple:
+    subject = f"✅ Your appointment is confirmed at {svc}"
+    body = (f"Hi {name},\n\n"
+            f"Your booking is confirmed.\n\n"
+            f"  Service : {svc}\n"
+            f"  Date    : {date or 'Live queue'}\n"
+            f"  Time    : {time or 'As soon as possible'}\n"
+            f"  Token # : {token}\n\n"
+            f"We'll send a live notification when it's almost your turn.\n— SWIQ")
+    return subject, body
+
+def email_for_booking_staff(staff_name: str, cust: str, svc: str, date: str, time: str) -> tuple:
+    subject = f"🆕 New booking from {cust}"
+    body = (f"Hi {staff_name},\n\n"
+            f"You have a new appointment at {svc}.\n\n"
+            f"  Customer : {cust}\n"
+            f"  Date     : {date or 'Live queue'}\n"
+            f"  Time     : {time or '—'}\n\n— SWIQ")
+    return subject, body
+
+def email_for_cancel(name: str, svc: str, by_who: str, reason: str) -> tuple:
+    subject = f"❌ Appointment cancelled at {svc}"
+    body = (f"Hi {name},\n\n"
+            f"Your appointment at {svc} was cancelled by {by_who}.\n"
+            f"Reason: {reason or '—'}\n\n"
+            f"Feel free to rebook anytime.\n— SWIQ")
+    return subject, body
+
+def email_for_reschedule(name: str, svc: str, new_date: str, new_time: str) -> tuple:
+    subject = f"📅 Appointment rescheduled at {svc}"
+    body = (f"Hi {name},\n\n"
+            f"Your appointment at {svc} has been moved.\n\n"
+            f"  New date : {new_date}\n"
+            f"  New time : {new_time}\n\n— SWIQ")
+    return subject, body
+
+async def notify_and_email(user_id: str, email: str, ntype: str, title: str, message: str,
+                            email_subject: Optional[str] = None, email_body: Optional[str] = None,
+                            data: Optional[Dict] = None) -> None:
+    """Fires in-app notification + mock email in one call. Silent-fails on exceptions."""
+    try:
+        await create_notification(user_id, ntype, title, message, data)
+    except Exception as e:
+        logger.warning(f"notify err: {e}")
+    if email_subject and email_body:
+        send_email_mock(email, email_subject, email_body)
+
+
 # ============ WEBSOCKET MANAGER ============
 class ConnectionManager:
     def __init__(self):
@@ -610,6 +734,33 @@ async def book(body: BookIn, user: User = Depends(get_current_user)):
     await db.appointments.insert_one(doc)
     doc.pop("_id", None)
     await broadcast_queue(body.service_id)
+    # Notifications + emails (best-effort)
+    try:
+        owner = await db.users.find_one({"service_id": body.service_id, "role": "staff", "staff_role": {"$ne": "assistant"}}, {"_id": 0, "user_id": 1, "name": 1, "email": 1})
+        svc_name = service.get("name", "")
+        date_s = body.scheduled_date or ""
+        time_s = to_12h(body.scheduled_time) if body.scheduled_time else ""
+        # Notify customer
+        subj, msg_body = email_for_booking_customer(user.name, svc_name, date_s, time_s, token_count + 1)
+        await notify_and_email(
+            user.user_id, user.email,
+            "booking_confirmed", f"Booking confirmed · {svc_name}",
+            f"Token #{token_count + 1}" + (f" · {date_s} {time_s}" if is_scheduled else " · Live queue"),
+            subj, msg_body,
+            {"appointment_id": appt_id, "service_id": body.service_id},
+        )
+        # Notify staff owner
+        if owner:
+            subj2, body2 = email_for_booking_staff(owner.get("name", "there"), user.name, svc_name, date_s, time_s)
+            await notify_and_email(
+                owner["user_id"], owner.get("email", ""),
+                "booking_new", "New booking",
+                f"{user.name}" + (f" · {date_s} {time_s}" if is_scheduled else " · Joined live queue"),
+                subj2, body2,
+                {"appointment_id": appt_id, "service_id": body.service_id},
+            )
+    except Exception as e:
+        logger.warning(f"notify/email err on book: {e}")
     return Appointment(**doc)
 
 @api_router.get("/appointments/mine", response_model=List[Appointment])
@@ -667,6 +818,37 @@ async def cancel(appointment_id: str, body: Optional[CancelIn] = None, user: Use
         }},
     )
     await broadcast_queue(appt["service_id"])
+    # Notify the OTHER party
+    try:
+        service = await db.services.find_one({"service_id": appt["service_id"]}, {"_id": 0, "name": 1})
+        svc_name = service.get("name", "") if service else ""
+        if cancelled_by == "customer":
+            # Notify staff owner
+            owner = await db.users.find_one({"service_id": appt["service_id"], "role": "staff", "staff_role": {"$ne": "assistant"}}, {"_id": 0, "user_id": 1, "email": 1, "name": 1})
+            if owner:
+                subj, msg = email_for_cancel(owner.get("name", ""), svc_name, "the customer", reason)
+                await notify_and_email(
+                    owner["user_id"], owner.get("email", ""),
+                    "booking_cancelled_by_customer", "Booking cancelled",
+                    f"{appt.get('user_name','Customer')} cancelled their appointment" + (f" · {reason}" if reason else ""),
+                    subj, msg,
+                    {"appointment_id": appointment_id, "service_id": appt["service_id"]},
+                )
+        else:
+            # Notify customer
+            cust = await db.users.find_one({"user_id": appt["user_id"]}, {"_id": 0, "email": 1, "name": 1})
+            if cust:
+                subj, msg = email_for_cancel(cust.get("name", ""), svc_name, "the service provider", reason)
+                await notify_and_email(
+                    cust["user_id"] if "user_id" in cust else appt["user_id"],
+                    cust.get("email", ""),
+                    "booking_cancelled_by_staff", f"Cancelled · {svc_name}",
+                    "Your appointment was cancelled" + (f" · {reason}" if reason else ""),
+                    subj, msg,
+                    {"appointment_id": appointment_id, "service_id": appt["service_id"]},
+                )
+    except Exception as e:
+        logger.warning(f"notify err on cancel: {e}")
     return {"ok": True}
 
 @api_router.post("/appointments/{appointment_id}/cancel")
@@ -694,6 +876,36 @@ async def reschedule_appointment(appointment_id: str, body: RescheduleIn, user: 
         return_document=True,
     )
     await broadcast_queue(appt["service_id"])
+    # Notify the other party
+    try:
+        service = await db.services.find_one({"service_id": appt["service_id"]}, {"_id": 0, "name": 1})
+        svc_name = service.get("name", "") if service else ""
+        new_time = to_12h(body.scheduled_time)
+        # Who initiated? If the requester is the customer, notify staff, else notify customer
+        if appt["user_id"] == user.user_id:
+            owner = await db.users.find_one({"service_id": appt["service_id"], "role": "staff", "staff_role": {"$ne": "assistant"}}, {"_id": 0, "user_id": 1, "email": 1, "name": 1})
+            if owner:
+                subj, msg = email_for_reschedule(owner.get("name", ""), svc_name, body.scheduled_date, new_time)
+                await notify_and_email(
+                    owner["user_id"], owner.get("email", ""),
+                    "booking_rescheduled", "Appointment rescheduled",
+                    f"{appt.get('user_name','Customer')} moved to {body.scheduled_date} {new_time}",
+                    subj, msg,
+                    {"appointment_id": appointment_id, "service_id": appt["service_id"]},
+                )
+        else:
+            cust = await db.users.find_one({"user_id": appt["user_id"]}, {"_id": 0, "email": 1, "name": 1})
+            if cust:
+                subj, msg = email_for_reschedule(cust.get("name", ""), svc_name, body.scheduled_date, new_time)
+                await notify_and_email(
+                    appt["user_id"], cust.get("email", ""),
+                    "booking_rescheduled", f"Rescheduled · {svc_name}",
+                    f"Moved to {body.scheduled_date} {new_time}",
+                    subj, msg,
+                    {"appointment_id": appointment_id, "service_id": appt["service_id"]},
+                )
+    except Exception as e:
+        logger.warning(f"notify err on reschedule: {e}")
     return Appointment(**updated)
 
 @api_router.get("/appointments/by-date")
@@ -738,9 +950,34 @@ async def call_next(service_id: str, user: User = Depends(require_staff)):
         return_document=True,
     )
     await broadcast_queue(service_id)
+    # Notify current (their turn NOW) + next-in-line (almost their turn)
+    try:
+        svc = await db.services.find_one({"service_id": service_id}, {"_id": 0, "name": 1})
+        svc_name = svc.get("name", "") if svc else ""
+        if nxt and nxt.get("user_id") and not nxt["user_id"].startswith("walkin_"):
+            cust = await db.users.find_one({"user_id": nxt["user_id"]}, {"_id": 0, "email": 1, "name": 1})
+            await notify_and_email(
+                nxt["user_id"], cust.get("email", "") if cust else "",
+                "queue_now_serving", "It's your turn!",
+                f"Please head to {svc_name}. Token #{nxt.get('queue_number','')}",
+                f"🔔 It's your turn at {svc_name}",
+                f"Hi,\n\nYour turn has arrived at {svc_name}.\nPlease check in at the counter.\n\n— SWIQ",
+                {"service_id": service_id, "appointment_id": nxt.get("appointment_id")},
+            )
+            # Notify next-in-line
+            following = await db.appointments.find_one(
+                {"service_id": service_id, "status": "waiting"},
+                sort=[("booked_at", 1)], projection={"_id": 0},
+            )
+            if following and following.get("user_id") and not following["user_id"].startswith("walkin_"):
+                await create_notification(
+                    following["user_id"], "queue_next",
+                    "Almost your turn", f"You're #1 in line at {svc_name}",
+                    {"service_id": service_id},
+                )
+    except Exception as e:
+        logger.warning(f"notify err on call_next: {e}")
     return {"next": nxt}
-
-@api_router.post("/services/{service_id}/skip/{appointment_id}")
 async def skip_appointment(service_id: str, appointment_id: str, user: User = Depends(require_staff)):
     await db.appointments.update_one(
         {"appointment_id": appointment_id},
@@ -1638,6 +1875,125 @@ async def delete_promo(code: str, user: User = Depends(require_admin)):
 @api_router.get("/")
 async def root():
     return {"app": "QueueLive API", "status": "running"}
+
+# ============ NOTIFICATION ROUTES ============
+@api_router.get("/notifications")
+async def list_notifications(unread_only: bool = False, user: User = Depends(get_current_user)):
+    q: Dict = {"user_id": user.user_id}
+    if unread_only:
+        q["read"] = False
+    docs = await db.notifications.find(q, {"_id": 0}).sort("created_at", -1).limit(100).to_list(100)
+    unread = await db.notifications.count_documents({"user_id": user.user_id, "read": False})
+    return {"notifications": docs, "unread_count": unread}
+
+@api_router.post("/notifications/{ntf_id}/read")
+async def mark_read(ntf_id: str, user: User = Depends(get_current_user)):
+    await db.notifications.update_one({"notification_id": ntf_id, "user_id": user.user_id}, {"$set": {"read": True}})
+    return {"ok": True}
+
+@api_router.post("/notifications/read-all")
+async def mark_all_read(user: User = Depends(get_current_user)):
+    await db.notifications.update_many({"user_id": user.user_id, "read": False}, {"$set": {"read": True}})
+    return {"ok": True}
+
+@api_router.delete("/notifications/{ntf_id}")
+async def delete_notification(ntf_id: str, user: User = Depends(get_current_user)):
+    await db.notifications.delete_one({"notification_id": ntf_id, "user_id": user.user_id})
+    return {"ok": True}
+
+@api_router.websocket("/ws/notifications")
+async def ws_notifications(websocket: WebSocket, token: Optional[str] = None):
+    # Auth via query param since WS can't use OAuth2 Bearer easily
+    if not token:
+        await websocket.close(code=1008)
+        return
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGO])
+        user_id = payload.get("sub")
+        if not user_id:
+            await websocket.close(code=1008)
+            return
+    except JWTError:
+        await websocket.close(code=1008)
+        return
+    await user_ws.connect(user_id, websocket)
+    try:
+        # send current unread count on connect
+        unread = await db.notifications.count_documents({"user_id": user_id, "read": False})
+        await websocket.send_text(json.dumps({"type": "hello", "unread_count": unread}))
+        while True:
+            await websocket.receive_text()  # ping keeper
+    except WebSocketDisconnect:
+        await user_ws.disconnect(user_id, websocket)
+    except Exception:
+        await user_ws.disconnect(user_id, websocket)
+
+# ============ ADMIN BROADCAST ============
+class BroadcastIn(BaseModel):
+    role: str  # customer | staff | all
+    title: str
+    message: str
+
+@api_router.post("/admin/broadcast")
+async def admin_broadcast(body: BroadcastIn, user: User = Depends(require_admin)):
+    q: Dict = {}
+    if body.role != "all":
+        q["role"] = body.role
+    users = await db.users.find(q, {"_id": 0, "user_id": 1, "email": 1}).to_list(10000)
+    sent = 0
+    for u in users:
+        try:
+            await create_notification(u["user_id"], "broadcast", body.title, body.message, {"from": "admin"})
+            sent += 1
+        except Exception:
+            pass
+    return {"ok": True, "sent": sent}
+
+# ============ CSV EXPORT ============
+def _csv_escape(v) -> str:
+    if v is None:
+        return ""
+    s = str(v)
+    if any(c in s for c in [',', '"', '\n']):
+        s = '"' + s.replace('"', '""') + '"'
+    return s
+
+def _to_csv(rows: List[Dict], cols: List[str]) -> str:
+    lines = [",".join(cols)]
+    for r in rows:
+        lines.append(",".join(_csv_escape(r.get(c)) for c in cols))
+    return "\n".join(lines) + "\n"
+
+@api_router.get("/admin/export/{kind}.csv")
+async def admin_export_csv(kind: str, user: User = Depends(require_admin)):
+    from fastapi.responses import Response
+    if kind == "customers":
+        docs = await db.users.find({"role": "customer"}, {"_id": 0, "password": 0}).to_list(10000)
+        # enrich with appointment counts
+        for d in docs:
+            d["appointment_count"] = await db.appointments.count_documents({"user_id": d["user_id"]})
+        csv_text = _to_csv(docs, ["user_id", "name", "email", "phone", "address", "appointment_count", "created_at"])
+    elif kind == "clients":
+        docs = await db.users.find({"role": "staff"}, {"_id": 0, "password": 0}).to_list(10000)
+        for d in docs:
+            svc = await db.services.find_one({"service_id": d.get("service_id")}, {"_id": 0, "name": 1, "category": 1}) if d.get("service_id") else None
+            d["service_name"] = svc.get("name") if svc else ""
+            d["service_category"] = svc.get("category") if svc else ""
+        csv_text = _to_csv(docs, ["user_id", "name", "email", "phone", "service_name", "service_category", "staff_role", "created_at"])
+    elif kind == "appointments":
+        docs = await db.appointments.find({}, {"_id": 0}).sort("booked_at", -1).limit(10000).to_list(10000)
+        for a in docs:
+            svc = await db.services.find_one({"service_id": a["service_id"]}, {"_id": 0, "name": 1})
+            a["service_name"] = svc.get("name") if svc else ""
+        csv_text = _to_csv(docs, [
+            "appointment_id", "service_id", "service_name", "user_id", "user_name", "user_phone",
+            "status", "queue_number", "scheduled_date", "scheduled_time", "cancellation_reason",
+            "cancelled_by", "booked_at",
+        ])
+    else:
+        raise HTTPException(400, "Unknown export kind")
+    return Response(content=csv_text, media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename=\"{kind}.csv\"'})
 
 app.include_router(api_router)
 

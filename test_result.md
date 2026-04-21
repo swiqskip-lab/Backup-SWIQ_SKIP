@@ -178,6 +178,22 @@ frontend:
     stuck_count: 0
     priority: "high"
     needs_retesting: true
+  - agent: "main"
+    message: |
+      Rebuilt splash screen with new SWIQ branding. The logo is rendered using pure React Native
+      primitives (View + Text) instead of an <Image> asset — this guarantees reliable rendering
+      on both Expo Go native and the Expo Web preview (which was silently failing to resolve
+      bundled PNGs via the asset registry in SSR hydration).
+
+      Features: 4 big letters S/W/I/Q in brand colors (white/blue/yellow/green) with glow,
+      green check-tick badge above, swoosh accent under, "SKIP THE WAIT · LIVE QUEUE" pill,
+      decorative colored orbs, and animated breathing glow + pulsing loader dots.
+
+      Also copied the SWIQ icon artwork to:
+        /app/frontend/assets/images/icon.png, adaptive-icon.png, splash-icon.png, favicon.png
+      so iOS/Android app icon and native splash both reflect the new brand.
+
+      No backend changes.
     status_history:
       - working: "NA"
         agent: "main"

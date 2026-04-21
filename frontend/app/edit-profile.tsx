@@ -531,12 +531,12 @@ export default function EditProfile() {
                             <View key={i} style={styles.shiftCard} testID={`edit-profile-override-shift-${i}`}>
                               <View style={styles.shiftHead}>
                                 <View style={styles.shiftLabelWrap}>
-                                  <Text style={styles.shiftTitle}>{sh.label || defaults[i].label}</Text>
+                                  <Text style={styles.shiftTitle}>{defaults[i].label}</Text>
                                   <Text style={styles.shiftSub}>{sh.enabled ? 'Enabled' : 'Off'}</Text>
                                 </View>
                                 <TouchableOpacity
                                   testID={`edit-profile-override-shift-${i}-toggle`}
-                                  onPress={() => updateOverrideShift(i, { enabled: !sh.enabled })}
+                                  onPress={() => updateOverrideShift(i, { enabled: !sh.enabled, label: defaults[i].label })}
                                   style={[styles.toggleBtn, sh.enabled && styles.toggleBtnOn]}
                                 >
                                   <View style={[styles.toggleDot, sh.enabled && styles.toggleDotOn]} />

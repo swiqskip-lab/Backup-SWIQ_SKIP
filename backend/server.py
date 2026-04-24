@@ -435,6 +435,103 @@ async def update_me(body: ProfileUpdateIn, user: User = Depends(get_current_user
     doc = await db.users.find_one({"user_id": user.user_id}, {"_id": 0, "password": 0})
     return User(**doc)
 
+
+# ============ PASSWORD RESET ============
+import secrets
+import re
+
+class ForgotPasswordIn(BaseModel):
+    email: EmailStr
+
+class ResetPasswordIn(BaseModel):
+    email: EmailStr
+    code: str
+    new_password: str
+
+
+@api_router.post("/auth/forgot-password")
+async def forgot_password(body: ForgotPasswordIn):
+    """Generates a 6-digit reset code valid for 15 min and mails it (mock).
+    Always returns the same generic response — never reveals whether an email
+    exists, to prevent account enumeration.
+    """
+    email = body.email.lower().strip()
+    doc = await db.users.find_one({"email": email}, {"_id": 0, "user_id": 1, "name": 1, "email": 1})
+    if doc:
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        expires_at = datetime.now(timezone.utc) + timedelta(minutes=15)
+        # Invalidate any previous codes for this email
+        await db.password_resets.delete_many({"email": email})
+        await db.password_resets.insert_one({
+            "reset_id": f"rst_{uuid.uuid4().hex[:12]}",
+            "email": email,
+            "user_id": doc["user_id"],
+            "code": code,
+            "expires_at": expires_at,
+            "used": False,
+            "created_at": datetime.now(timezone.utc),
+        })
+        subject = "🔐 Your SWIQ password reset code"
+        pretty_name = doc.get("name") or "there"
+        body_txt = (
+            f"Hi {pretty_name},\n\n"
+            f"Use the code below to reset your SWIQ password. It expires in 15 minutes.\n\n"
+            f"   Code:  {code}\n\n"
+            f"If you didn't request this, you can safely ignore this email — "
+            f"your password will not be changed.\n\n— SWIQ"
+        )
+        send_email_mock(email, subject, body_txt)
+    return {"ok": True, "message": "If an account exists for that email, a reset code has been sent."}
+
+
+@api_router.post("/auth/reset-password", response_model=TokenOut)
+async def reset_password(body: ResetPasswordIn):
+    email = body.email.lower().strip()
+    code = (body.code or "").strip()
+    new_pw = body.new_password or ""
+    if len(new_pw) < 6:
+        raise HTTPException(400, "Password must be at least 6 characters long.")
+    if not re.fullmatch(r"\d{6}", code):
+        raise HTTPException(400, "The reset code must be a 6-digit number.")
+
+    rec = await db.password_resets.find_one({"email": email, "code": code, "used": False})
+    if not rec:
+        raise HTTPException(400, "Invalid or expired reset code. Please request a new one.")
+    exp = rec.get("expires_at")
+    if isinstance(exp, str):
+        try:
+            exp = datetime.fromisoformat(exp.replace("Z", "+00:00"))
+        except Exception:
+            exp = None
+    if exp and exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    if exp and exp < datetime.now(timezone.utc):
+        raise HTTPException(400, "This reset code has expired. Please request a new one.")
+
+    doc = await db.users.find_one({"email": email})
+    if not doc:
+        raise HTTPException(400, "Account no longer exists.")
+
+    await db.users.update_one(
+        {"user_id": doc["user_id"]},
+        {"$set": {"password": hash_password(new_pw)}},
+    )
+    await db.password_resets.update_one(
+        {"reset_id": rec["reset_id"]},
+        {"$set": {"used": True, "used_at": datetime.now(timezone.utc)}},
+    )
+    # Return fresh token so user is auto-signed-in after reset
+    token = create_token(doc["user_id"])
+    user_clean = {k: v for k, v in doc.items() if k not in ("password", "_id")}
+    send_email_mock(
+        email,
+        "✅ Your SWIQ password was changed",
+        f"Hi {doc.get('name') or 'there'},\n\n"
+        f"Your password was just changed. If this wasn't you, please contact support immediately.\n\n— SWIQ",
+    )
+    return TokenOut(access_token=token, user=User(**user_clean))
+
+
 # ============ SERVICE ROUTES ============
 @api_router.get("/services", response_model=List[Service])
 async def list_services(category: Optional[str] = None):

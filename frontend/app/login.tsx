@@ -110,6 +110,12 @@ export default function Login() {
               {loading ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryBtnText}>Sign in</Text>}
             </TouchableOpacity>
 
+            <Link href="/forgot-password" asChild>
+              <TouchableOpacity testID="login-forgot-password" style={styles.forgotBtn}>
+                <Text style={styles.forgotText}>Forgot password?</Text>
+              </TouchableOpacity>
+            </Link>
+
             <Link href="/register" asChild>
               <TouchableOpacity testID="login-go-register" style={styles.linkBtn}>
                 <Text style={styles.linkText}>New here? Create an account</Text>
@@ -174,4 +180,6 @@ const styles = StyleSheet.create({
   },
   demoTitle: { fontSize: 12, fontWeight: '700', color: COLORS.textMuted, letterSpacing: 1 },
   demoText: { fontSize: 12, color: COLORS.textMuted },
+  forgotBtn: { alignItems: 'center', marginTop: 4, paddingVertical: 6 },
+  forgotText: { fontSize: 13, color: COLORS.accent, fontWeight: '700' },
 });

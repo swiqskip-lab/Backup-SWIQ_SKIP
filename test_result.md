@@ -666,6 +666,102 @@ metadata:
   test_sequence: 1
   run_ui: false
 
+  - task: "Password reset (forgot)"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: |
+          POST /api/auth/forgot-password verified end-to-end via /app/backend_test.py
+          against the public preview URL (2026-04-25). All assertions PASS.
+
+            T1  POST /api/auth/forgot-password {"email":"demo@queuelive.com"} -> 200
+                with body {"ok": true,
+                           "message":"If an account exists for that email, a reset code has been sent."}.
+                MongoDB check (collection password_resets, DB_NAME=test_database —
+                review request said "queuelive" but the backend .env pins DB_NAME to
+                test_database; this is the actual collection backing the endpoint):
+                exactly 1 row for email, with fields
+                [reset_id, email, user_id, code, expires_at, used, created_at].
+                used=false and code matches /^\d{6}$/ (e.g. "800703"). ✅
+
+            T2  POST /api/auth/forgot-password {"email":"does-not-exist-xyz@nope.com"}
+                -> 200 with the SAME generic body
+                {"ok":true,"message":"If an account exists for that email, a reset code has been sent."}.
+                MongoDB count of password_resets rows for that bogus email was 0 before
+                and 0 after — NO new row created. Account-enumeration protection works. ✅
+
+          Implementation notes:
+            - secrets.randbelow(1_000_000):06d generates the 6-digit code
+            - 15-min TTL stored in expires_at
+            - Any previous code for the same email is deleted before a new one is
+              inserted (verified: only 1 row survives after two consecutive calls)
+            - Mock email log line "📧 [MOCK EMAIL]" is emitted for valid accounts
+
+          No backend code was modified by the testing agent.
+
+  - task: "Password reset (reset)"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: |
+          POST /api/auth/reset-password verified end-to-end via /app/backend_test.py
+          against the public preview URL (2026-04-25). All assertions PASS.
+
+            T3  Wrong code: POST /auth/reset-password
+                {"email":"demo@queuelive.com","code":"000000","new_password":"abcdef123"}
+                -> 400 with detail
+                "Invalid or expired reset code. Please request a new one." ✅
+
+            T4  Happy path:
+                a) forgot-password -> 200
+                b) Read code directly from MongoDB (password_resets, latest row for
+                   email with used=false). Got 6-digit code e.g. "800703".
+                c) POST /auth/reset-password {email, code, new_password:"newpass123"}
+                   -> 200 with TokenOut shape:
+                     - access_token:str, token_type:"bearer"
+                     - user:{user_id, email, name, role, service_id, staff_role, phone,
+                             address, photo, created_at}  (password NOT returned) ✅
+                d) POST /auth/login with old "demo123" -> 401 "Invalid credentials" ✅
+                e) POST /auth/login with "newpass123" -> 200 ✅
+                f) Clean-up cycle: forgot-password -> new code "303600";
+                   reset-password to "demo123" -> 200;
+                   login "demo123" -> 200. Test account fully restored. ✅
+
+            T5  Validation:
+                - new_password="abc" (len 3) -> 400 detail
+                  "Password must be at least 6 characters long." ✅
+                - code="12345" (non 6-digit) -> 400 detail
+                  "The reset code must be a 6-digit number." ✅
+                Validation order: password length checked BEFORE code regex, so a
+                length=3 password with ANY code returns the password error — matches
+                the review-request expectation.
+
+            T6  Regression (unchanged):
+                - POST /auth/login admin@queuelive.com/admin123 -> 200 ✅
+                - GET /api/admin/stats (admin) -> 200 with keys
+                  [users, services, appointments, top_clients] ✅
+
+          FINAL STATE: demo@queuelive.com password is back to "demo123" (login confirmed).
+          No backend code was modified by the testing agent.
+
+metadata:
+  created_by: "main_agent"
+  version: "1.0"
+  test_sequence: 2
+  run_ui: false
+
 test_plan:
   current_focus: []
   stuck_tasks: []
@@ -675,8 +771,71 @@ test_plan:
 agent_communication:
   - agent: "testing"
     message: |
-      Admin growth analytics + subscribed list + CSV exports regression-tested on
-      2026-04-24 via /app/backend_test.py against the public preview URL. 75/75 PASS.
+      Password reset flow verified end-to-end (2026-04-25). /app/backend_test.py
+      27/27 assertions PASS against the public preview URL. Both new endpoints are
+      working exactly as spec'd.
+
+      1) POST /api/auth/forgot-password — PASS
+         - Valid email (demo@queuelive.com): 200 with ok=true and the generic
+           "If an account exists..." message. A password_resets row is created
+           with used=false and code matching /^\d{6}$/ (15-min TTL). Any prior
+           rows for that email are deleted first.
+         - Unknown email (does-not-exist-xyz@nope.com): 200 with the SAME body
+           shape. NO row is created in password_resets. Account-enumeration
+           protection confirmed working.
+         - Minor note on review wording: review said "collection queuelive.password_resets"
+           but the backend is configured with DB_NAME="test_database" in backend/.env.
+           Tested against test_database.password_resets (the actual collection in use).
+           Not a bug — just flagging the DB name mismatch in the review prompt.
+
+      2) POST /api/auth/reset-password — PASS
+         - Wrong code -> 400 "Invalid or expired reset code. Please request a new one."
+         - Happy path: forgot -> read code from Mongo -> reset with new_password
+           "newpass123" -> 200 TokenOut shape (access_token, token_type, user).
+           Old pw login -> 401. New pw login -> 200. Cleanup cycle restored
+           password back to "demo123" and login confirmed 200. Demo account left
+           in its original state.
+         - Validation: new_password len<6 -> 400 "Password must be at least 6
+           characters long."; non-6-digit code -> 400 "The reset code must be a
+           6-digit number." Password-length check runs BEFORE code-regex check.
+
+      3) Regression — PASS
+         - admin@queuelive.com/admin123 login -> 200.
+         - GET /api/admin/stats (admin) -> 200 with users/services/appointments/top_clients.
+
+      No backend code was modified by the testing agent. Main agent can mark
+      this feature complete.
+
+agent_communication:
+  - agent: "main"
+    message: |
+      New password reset flow added. Mock email logs a 6-digit code (15-min TTL).
+      Please regression-test:
+
+      1) POST /api/auth/forgot-password { email: "demo@queuelive.com" } → 200
+         { ok: true, message: "..." }. The server log should include a "📧 [MOCK EMAIL]"
+         line containing the 6-digit code. Find the code row in MongoDB
+         collection db.password_resets for that email.
+
+      2) POST /api/auth/forgot-password { email: "does-not-exist@nope.com" } → 200 with
+         the SAME generic message (no account enumeration). No new password_resets row.
+
+      3) POST /api/auth/reset-password with bad code "000000" for demo → 400 "Invalid or
+         expired reset code...".
+
+      4) Happy path:
+         a) Trigger forgot-password for demo@queuelive.com.
+         b) Grab the 6-digit code from MongoDB (latest password_resets row for email).
+         c) POST /api/auth/reset-password { email, code, new_password:"newpass123" } → 200
+            TokenOut shape (access_token, token_type, user).
+         d) /auth/login with old "demo123" → 401.
+         e) /auth/login with "newpass123" → 200.
+         f) Restore password back to "demo123" via another reset cycle so other tests keep
+            working.
+
+      5) Validation: reset-password with new_password len<6 → 400; non-numeric code → 400.
+
+      6) Regression (unchanged): admin@queuelive.com/admin123 login → 200.
 
       A) GET /api/admin/analytics/growth — ALL PASS
          A1 admin day/days=30 → 200; granularity=="day"; buckets len 30; every parallel

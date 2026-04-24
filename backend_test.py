@@ -1,192 +1,287 @@
 """
-Backend regression test for admin growth analytics / subscribed list / CSV exports.
-Targets the public preview URL via EXPO_PUBLIC_BACKEND_URL from /app/frontend/.env.
+Backend regression test for new password reset endpoints.
+- POST /api/auth/forgot-password
+- POST /api/auth/reset-password
+
+Uses the PUBLIC preview URL (frontend .env EXPO_PUBLIC_BACKEND_URL) + /api prefix.
+Reads codes directly from MongoDB (backend .env MONGO_URL + DB_NAME).
 """
 import os
+import re
 import sys
 import json
-import requests
+import time
+import asyncio
 from pathlib import Path
 
-env_path = Path("/app/frontend/.env")
-BASE = None
-for line in env_path.read_text().splitlines():
-    if line.startswith("EXPO_PUBLIC_BACKEND_URL=") or line.startswith("REACT_APP_BACKEND_URL="):
-        BASE = line.split("=", 1)[1].strip().strip('"')
-API = BASE.rstrip("/") + "/api"
-print(f"Testing against: {API}")
-
-ADMIN = ("admin@queuelive.com", "admin123")
-DOCTOR = ("doctor@queuelive.com", "doctor123")
-
-PASS = []
-FAIL = []
-
-def check(ok, label, detail=""):
-    if ok:
-        PASS.append(label)
-        print(f"  OK  {label}")
-    else:
-        FAIL.append((label, detail))
-        print(f"  FAIL {label}   -- {detail}")
-
-def login(email, password):
-    r = requests.post(f"{API}/auth/login", json={"email": email, "password": password}, timeout=30)
-    assert r.status_code == 200, f"login failed {email}: {r.status_code} {r.text}"
-    return r.json()["access_token"]
-
-def H(token):
-    return {"Authorization": f"Bearer {token}"}
-
-def hdr():
-    print(f"\n=== {sys._getframe(1).f_code.co_name} ===")
-
-admin_tok = login(*ADMIN)
-doctor_tok = login(*DOCTOR)
-print("admin token OK, doctor token OK")
-
-def test_A_growth():
-    hdr()
-    r = requests.get(f"{API}/admin/analytics/growth", params={"granularity": "day", "days": 30},
-                     headers=H(admin_tok), timeout=30)
-    check(r.status_code == 200, "A1 growth day=30 status 200", f"got {r.status_code} {r.text[:200]}")
-    if r.status_code == 200:
-        j = r.json()
-        check(j.get("granularity") == "day", "A1 granularity=='day'", f"got {j.get('granularity')}")
-        check(len(j.get("buckets", [])) == 30, "A1 buckets length 30", f"got {len(j.get('buckets', []))}")
-        for a in ["new_customers", "new_clients", "appointments", "completed", "cancelled"]:
-            check(len(j.get(a, [])) == 30, f"A1 {a} length 30", f"got {len(j.get(a, []))}")
-        totals = j.get("totals", {})
-        for k in ["customers", "clients", "appointments", "completed", "cancelled", "all_customers", "all_clients"]:
-            v = totals.get(k)
-            check(isinstance(v, int) and v >= 0, f"A1 totals.{k} int>=0", f"got {v!r}")
-        check(totals.get("all_customers", -1) >= totals.get("customers", -1),
-              "A1 all_customers >= customers",
-              f"all_customers={totals.get('all_customers')} customers={totals.get('customers')}")
-        check(totals.get("all_clients", -1) >= totals.get("clients", -1),
-              "A1 all_clients >= clients",
-              f"all_clients={totals.get('all_clients')} clients={totals.get('clients')}")
-
-    r = requests.get(f"{API}/admin/analytics/growth", params={"granularity": "month"},
-                     headers=H(admin_tok), timeout=30)
-    check(r.status_code == 200, "A2 growth month status 200", f"got {r.status_code}")
-    if r.status_code == 200:
-        j = r.json()
-        check(len(j.get("buckets", [])) == 12, "A2 buckets length 12", f"got {len(j.get('buckets', []))}")
-        for a in ["new_customers", "new_clients", "appointments", "completed", "cancelled"]:
-            check(len(j.get(a, [])) == 12, f"A2 {a} length 12", f"got {len(j.get(a, []))}")
-
-    r = requests.get(f"{API}/admin/analytics/growth", params={"granularity": "year"},
-                     headers=H(admin_tok), timeout=30)
-    check(r.status_code == 200, "A3 growth year status 200", f"got {r.status_code}")
-    if r.status_code == 200:
-        j = r.json()
-        check(len(j.get("buckets", [])) == 5, "A3 buckets length 5", f"got {len(j.get('buckets', []))}")
-        for a in ["new_customers", "new_clients", "appointments", "completed", "cancelled"]:
-            check(len(j.get(a, [])) == 5, f"A3 {a} length 5", f"got {len(j.get(a, []))}")
-
-    r = requests.get(f"{API}/admin/analytics/growth", params={"granularity": "day", "days": 30},
-                     headers=H(doctor_tok), timeout=30)
-    check(r.status_code == 403, "A4 doctor growth -> 403", f"got {r.status_code} {r.text[:200]}")
+import requests
+from motor.motor_asyncio import AsyncIOMotorClient
 
 
-def test_B_subscribed():
-    hdr()
-    r = requests.get(f"{API}/admin/subscribed", headers=H(admin_tok), timeout=30)
-    check(r.status_code == 200, "B1 subscribed admin 200", f"got {r.status_code} {r.text[:200]}")
-    rows = []
-    if r.status_code == 200:
-        j = r.json()
-        check("rows" in j and "as_of" in j, "B1 has rows + as_of", f"keys={list(j.keys())}")
-        rows = j.get("rows", [])
-        required = ["service_id", "name", "category", "provider_name", "location", "client_code",
-                    "status", "plan", "expires_at", "days_left", "trial_used",
-                    "owner_name", "owner_email", "owner_phone", "owner_address"]
-        missing_total = []
-        for i, row in enumerate(rows):
-            miss = [k for k in required if k not in row]
-            if miss:
-                missing_total.append((i, miss))
-        check(not missing_total,
-              f"B1 all rows contain required keys (rows={len(rows)})",
-              f"missing: {missing_total[:3]}")
-
-        rank = {"active": 0, "trial": 1, "expired": 2, "cancelled": 3, "none": 4}
-        statuses = [r0.get("status", "none") for r0 in rows]
-        ranks = [rank.get(s, 99) for s in statuses]
-        check(ranks == sorted(ranks), "B2 rows sorted active->trial->expired->cancelled->none",
-              f"statuses={statuses}")
-
-        active = [r0 for r0 in rows if r0.get("status") == "active"]
-        active_int_dl = [r0.get("days_left") for r0 in active if isinstance(r0.get("days_left"), int)]
-        check(active_int_dl == sorted(active_int_dl),
-              "B2 active rows days_left ASC",
-              f"days_left list={active_int_dl}")
-
-    r = requests.get(f"{API}/admin/subscribed", headers=H(doctor_tok), timeout=30)
-    check(r.status_code == 403, "B3 doctor subscribed -> 403", f"got {r.status_code} {r.text[:200]}")
-
-
-def test_C_csv():
-    hdr()
-    kinds = ["customers", "clients", "appointments", "subscribed", "growth"]
-    for kind in kinds:
-        r = requests.get(f"{API}/admin/export/{kind}.csv", headers=H(admin_tok), timeout=30)
-        check(r.status_code == 200, f"C-1 {kind}.csv admin 200", f"got {r.status_code} {r.text[:200]}")
-        if r.status_code != 200:
+def _load_env_file(path: Path) -> dict:
+    env = {}
+    if not path.exists():
+        return env
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
             continue
-        ctype = r.headers.get("Content-Type", "")
-        check(ctype.startswith("text/csv"), f"C-1 {kind}.csv Content-Type text/csv", f"got {ctype}")
-        cd = r.headers.get("Content-Disposition", "")
-        check("attachment" in cd and f"{kind}.csv" in cd,
-              f"C-1 {kind}.csv Content-Disposition attachment+filename",
-              f"got '{cd}'")
-        body = r.text
-        check(len(body) > 0, f"C-1 {kind}.csv body non-empty", f"len={len(body)}")
-        first = body.splitlines()[0] if body else ""
-        check("," in first, f"C-1 {kind}.csv header has commas", f"first='{first[:120]}'")
+        k, v = line.split("=", 1)
+        env[k.strip()] = v.strip().strip('"').strip("'")
+    return env
 
-        r2 = requests.get(f"{API}/admin/export/{kind}.csv", headers=H(doctor_tok), timeout=30)
-        check(r2.status_code == 403, f"C-3 {kind}.csv doctor -> 403", f"got {r2.status_code} {r2.text[:200]}")
 
-    r = requests.get(f"{API}/admin/export/growth.csv", params={"granularity": "month"},
-                     headers=H(admin_tok), timeout=30)
-    check(r.status_code == 200, "C-2 growth.csv?granularity=month admin 200", f"got {r.status_code} {r.text[:200]}")
+FRONT_ENV = _load_env_file(Path("/app/frontend/.env"))
+BACK_ENV = _load_env_file(Path("/app/backend/.env"))
+
+BASE = FRONT_ENV.get("EXPO_PUBLIC_BACKEND_URL", "").rstrip("/")
+API = f"{BASE}/api"
+MONGO_URL = BACK_ENV.get("MONGO_URL", "mongodb://localhost:27017")
+DB_NAME = BACK_ENV.get("DB_NAME", "test_database")
+
+DEMO_EMAIL = "demo@queuelive.com"
+DEMO_PASSWORD_ORIG = "demo123"
+ADMIN_EMAIL = "admin@queuelive.com"
+ADMIN_PASSWORD = "admin123"
+
+results = []  # list of (name, ok, detail)
+
+
+def log(name: str, ok: bool, detail: str = ""):
+    status = "PASS" if ok else "FAIL"
+    print(f"[{status}] {name}: {detail}")
+    results.append((name, ok, detail))
+
+
+def _post(path: str, json_body=None, token: str = None, timeout=30):
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return requests.post(f"{API}{path}", json=json_body or {}, headers=headers, timeout=timeout)
+
+
+def _get(path: str, token: str = None, timeout=30):
+    headers = {}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return requests.get(f"{API}{path}", headers=headers, timeout=timeout)
+
+
+async def mongo_latest_reset(email: str):
+    client = AsyncIOMotorClient(MONGO_URL)
+    try:
+        db = client[DB_NAME]
+        docs = await db.password_resets.find({"email": email.lower()}, {"_id": 0}).sort("created_at", -1).to_list(20)
+        return docs
+    finally:
+        client.close()
+
+
+async def mongo_count_resets(email: str):
+    client = AsyncIOMotorClient(MONGO_URL)
+    try:
+        db = client[DB_NAME]
+        return await db.password_resets.count_documents({"email": email.lower()})
+    finally:
+        client.close()
+
+
+def t1_forgot_valid():
+    print("\n=== T1. Forgot password — valid account ===")
+    r = _post("/auth/forgot-password", {"email": DEMO_EMAIL})
+    ok = r.status_code == 200
+    log("T1.status_200", ok, f"status={r.status_code}")
+    if not ok:
+        return False
+    try:
+        body = r.json()
+    except Exception:
+        log("T1.json_body", False, f"not json: {r.text[:200]}")
+        return False
+    log("T1.ok_true", body.get("ok") is True, f"ok={body.get('ok')}")
+    log("T1.has_message", isinstance(body.get("message"), str) and len(body.get("message")) > 0, f"message={body.get('message')!r}")
+
+    # Check Mongo
+    docs = asyncio.run(mongo_latest_reset(DEMO_EMAIL))
+    found = False
+    for d in docs:
+        if d.get("used") is False and re.fullmatch(r"\d{6}", str(d.get("code", ""))):
+            found = True
+            break
+    log("T1.mongo_row_exists", found,
+        f"found_unused_6digit_row={found}, all_rows_for_email={len(docs)}, first_doc_keys={list(docs[0].keys()) if docs else []}")
+    return True
+
+
+def t2_forgot_unknown():
+    print("\n=== T2. Forgot password — unknown email ===")
+    bogus = "does-not-exist-xyz@nope.com"
+    before = asyncio.run(mongo_count_resets(bogus))
+    r = _post("/auth/forgot-password", {"email": bogus})
+    log("T2.status_200", r.status_code == 200, f"status={r.status_code}")
+    try:
+        body = r.json()
+    except Exception:
+        log("T2.json_body", False, f"not json: {r.text[:200]}")
+        return
+    log("T2.ok_true", body.get("ok") is True, f"body={body}")
+    log("T2.has_message", isinstance(body.get("message"), str) and len(body.get("message")) > 0, f"msg={body.get('message')!r}")
+    after = asyncio.run(mongo_count_resets(bogus))
+    log("T2.no_new_row", after == before, f"before={before} after={after}")
+
+
+def t3_reset_wrong_code():
+    print("\n=== T3. Reset with wrong code ===")
+    r = _post("/auth/reset-password", {
+        "email": DEMO_EMAIL,
+        "code": "000000",
+        "new_password": "abcdef123",
+    })
+    log("T3.status_400", r.status_code == 400, f"status={r.status_code} body={r.text[:200]}")
+    try:
+        body = r.json()
+    except Exception:
+        body = {}
+    detail = str(body.get("detail", ""))
+    log("T3.detail_mentions_invalid_or_expired",
+        "Invalid or expired reset code" in detail,
+        f"detail={detail!r}")
+
+
+def _read_current_code():
+    docs = asyncio.run(mongo_latest_reset(DEMO_EMAIL))
+    for d in docs:
+        if d.get("used") is False and re.fullmatch(r"\d{6}", str(d.get("code", ""))):
+            return str(d["code"])
+    return None
+
+
+def t4_happy_path():
+    print("\n=== T4. Happy-path reset ===")
+    # a) forgot
+    r = _post("/auth/forgot-password", {"email": DEMO_EMAIL})
+    log("T4a.forgot_200", r.status_code == 200, f"status={r.status_code}")
+
+    # b) read code
+    code = _read_current_code()
+    log("T4b.code_found", code is not None and re.fullmatch(r"\d{6}", code) is not None,
+        f"code={code!r}")
+    if not code:
+        return
+
+    # c) reset
+    r = _post("/auth/reset-password", {
+        "email": DEMO_EMAIL, "code": code, "new_password": "newpass123",
+    })
+    log("T4c.reset_200", r.status_code == 200, f"status={r.status_code} body={r.text[:200]}")
+    try:
+        body = r.json()
+    except Exception:
+        body = {}
+    shape_ok = (
+        isinstance(body.get("access_token"), str)
+        and isinstance(body.get("token_type"), str)
+        and isinstance(body.get("user"), dict)
+    )
+    log("T4c.tokenout_shape", shape_ok,
+        f"keys={list(body.keys()) if isinstance(body, dict) else type(body)} user_keys={list(body.get('user', {}).keys()) if isinstance(body.get('user'), dict) else None}")
+
+    # d) login with old pw -> 401
+    r = _post("/auth/login", {"email": DEMO_EMAIL, "password": DEMO_PASSWORD_ORIG})
+    log("T4d.old_pw_401", r.status_code == 401, f"status={r.status_code} body={r.text[:200]}")
+
+    # e) login with new pw -> 200
+    r = _post("/auth/login", {"email": DEMO_EMAIL, "password": "newpass123"})
+    log("T4e.new_pw_200", r.status_code == 200, f"status={r.status_code}")
+
+    # f) cleanup — restore demo123
+    r = _post("/auth/forgot-password", {"email": DEMO_EMAIL})
+    log("T4f.cleanup_forgot_200", r.status_code == 200, f"status={r.status_code}")
+    code2 = _read_current_code()
+    log("T4f.cleanup_code_found", code2 is not None, f"code={code2!r}")
+    if not code2:
+        return
+    r = _post("/auth/reset-password", {
+        "email": DEMO_EMAIL, "code": code2, "new_password": DEMO_PASSWORD_ORIG,
+    })
+    log("T4f.cleanup_reset_200", r.status_code == 200, f"status={r.status_code} body={r.text[:200]}")
+    r = _post("/auth/login", {"email": DEMO_EMAIL, "password": DEMO_PASSWORD_ORIG})
+    log("T4f.login_demo123_200", r.status_code == 200, f"status={r.status_code}")
+
+
+def t5_validation():
+    print("\n=== T5. Validation ===")
+    # Short password (len 3)
+    r = _post("/auth/reset-password", {
+        "email": DEMO_EMAIL, "code": "123456", "new_password": "abc",
+    })
+    log("T5.short_pw_400", r.status_code == 400, f"status={r.status_code} body={r.text[:200]}")
+    try:
+        detail = str(r.json().get("detail", ""))
+    except Exception:
+        detail = ""
+    log("T5.short_pw_detail",
+        "Password must be at least 6 characters long." in detail,
+        f"detail={detail!r}")
+
+    # Non 6-digit code (len 5)
+    r = _post("/auth/reset-password", {
+        "email": DEMO_EMAIL, "code": "12345", "new_password": "abcdef123",
+    })
+    log("T5.bad_code_400", r.status_code == 400, f"status={r.status_code} body={r.text[:200]}")
+    try:
+        detail = str(r.json().get("detail", ""))
+    except Exception:
+        detail = ""
+    log("T5.bad_code_detail",
+        "The reset code must be a 6-digit number." in detail,
+        f"detail={detail!r}")
+
+
+def t6_regression():
+    print("\n=== T6. Regression ===")
+    r = _post("/auth/login", {"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD})
+    log("T6.admin_login_200", r.status_code == 200, f"status={r.status_code}")
+    try:
+        token = r.json().get("access_token")
+    except Exception:
+        token = None
+    if not token:
+        log("T6.admin_token", False, f"no token: {r.text[:200]}")
+        return
+    r = _get("/admin/stats", token=token)
+    log("T6.admin_stats_200", r.status_code == 200, f"status={r.status_code}")
     if r.status_code == 200:
-        ctype = r.headers.get("Content-Type", "")
-        check(ctype.startswith("text/csv"), "C-2 growth.csv month Content-Type text/csv", f"got {ctype}")
-        body = r.text
-        lines = [ln for ln in body.splitlines() if ln != ""]
-        check(len(lines) == 13, "C-2 growth.csv month has 1 header + 12 data rows",
-              f"got {len(lines)} non-empty lines")
+        try:
+            body = r.json()
+        except Exception:
+            body = {}
+        log("T6.admin_stats_shape",
+            isinstance(body.get("users"), dict) and "appointments" in body,
+            f"keys={list(body.keys()) if isinstance(body, dict) else type(body)}")
 
 
-def test_D_regression():
-    hdr()
-    r = requests.post(f"{API}/auth/login", json={"email": ADMIN[0], "password": ADMIN[1]}, timeout=30)
-    check(r.status_code == 200, "D1 admin login 200", f"got {r.status_code}")
-    r = requests.post(f"{API}/auth/login", json={"email": DOCTOR[0], "password": DOCTOR[1]}, timeout=30)
-    check(r.status_code == 200, "D1 doctor login 200", f"got {r.status_code}")
+def main():
+    print(f"API = {API}")
+    print(f"MONGO = {MONGO_URL} / {DB_NAME}")
+    t1_forgot_valid()
+    t2_forgot_unknown()
+    t3_reset_wrong_code()
+    t4_happy_path()
+    t5_validation()
+    t6_regression()
 
-    r = requests.get(f"{API}/admin/stats", headers=H(admin_tok), timeout=30)
-    check(r.status_code == 200, "D2 admin/stats 200", f"got {r.status_code}")
+    print("\n" + "=" * 60)
+    pa = sum(1 for _, ok, _ in results if ok)
+    fa = sum(1 for _, ok, _ in results if not ok)
+    print(f"SUMMARY: {pa} passed, {fa} failed")
+    if fa:
+        print("\nFailed:")
+        for name, ok, detail in results:
+            if not ok:
+                print(f"  - {name}: {detail}")
+    return 0 if fa == 0 else 1
 
-    r = requests.get(f"{API}/admin/clients/live", headers=H(admin_tok), timeout=30)
-    check(r.status_code == 200, "D3 admin/clients/live 200", f"got {r.status_code} {r.text[:200]}")
 
-
-test_A_growth()
-test_B_subscribed()
-test_C_csv()
-test_D_regression()
-
-print("\n" + "=" * 60)
-print(f"PASS: {len(PASS)}  FAIL: {len(FAIL)}")
-if FAIL:
-    print("\nFAILURES:")
-    for l, d in FAIL:
-        print(f"  FAIL {l}: {d}")
-    sys.exit(1)
-else:
-    print("All checks passed.")
-    sys.exit(0)
+if __name__ == "__main__":
+    sys.exit(main())

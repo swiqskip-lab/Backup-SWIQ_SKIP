@@ -74,10 +74,21 @@ export default function MyQueue() {
       const active = mine.filter((a: Appt) => ['waiting', 'serving', 'scheduled'].includes(a.status));
       // Sort: LIVE (waiting/serving) first, then scheduled by soonest upcoming date/time ASC
       const isLiveStatus = (s: string) => s === 'waiting' || s === 'serving';
+      const isAppointmentExpiredStatic = (a: Appt) => {
+        if (a.status !== 'scheduled' || !a.scheduled_date || !a.scheduled_time) return false;
+        try {
+          const dt = new Date(`${a.scheduled_date}T${a.scheduled_time}:00`);
+          return dt.getTime() + 30 * 60_000 < Date.now();
+        } catch { return false; }
+      };
       active.sort((a: Appt, b: Appt) => {
         const aLive = isLiveStatus(a.status);
         const bLive = isLiveStatus(b.status);
         if (aLive !== bLive) return aLive ? -1 : 1;
+        // Expired (scheduled in past) sinks below upcoming scheduled
+        const aExpired = isAppointmentExpiredStatic(a);
+        const bExpired = isAppointmentExpiredStatic(b);
+        if (aExpired !== bExpired) return aExpired ? 1 : -1;
         // Both same bucket → compare by scheduled_date + scheduled_time (empty/null sinks to bottom)
         const aKey = `${a.scheduled_date || '9999-99-99'} ${a.scheduled_time || '99:99'}`;
         const bKey = `${b.scheduled_date || '9999-99-99'} ${b.scheduled_time || '99:99'}`;
@@ -188,6 +199,18 @@ export default function MyQueue() {
     scheduled: { bg: COLORS.statusPausedBg, fg: COLORS.statusPaused, label: 'Scheduled' },
   };
 
+  // Expired = scheduled slot time (+ avg duration buffer) is in the past
+  const isAppointmentExpired = (a: Appt, svc: any) => {
+    if (a.status !== 'scheduled' || !a.scheduled_date || !a.scheduled_time) return false;
+    try {
+      const dt = new Date(`${a.scheduled_date}T${a.scheduled_time}:00`);
+      const buffer = (svc?.avg_minutes_per_person || 15) * 60_000;
+      return dt.getTime() + buffer < Date.now();
+    } catch {
+      return false;
+    }
+  };
+
   return (
     <SafeAreaView style={styles.safe}>
       <ScrollView contentContainerStyle={styles.container}>
@@ -198,6 +221,7 @@ export default function MyQueue() {
           const svc = services[a.service_id] || {};
           const snap = live[a.service_id];
           const isLive = a.status === 'waiting' || a.status === 'serving';
+          const expired = isAppointmentExpired(a, svc);
           // Derive live position from WS snapshot if available
           let pos = a.position;
           let eta = 0;
@@ -208,11 +232,17 @@ export default function MyQueue() {
               eta = pos * (snap.avg_minutes_per_person || svc.avg_minutes_per_person || 15);
             }
           }
-          const st = statusMap[a.status] || statusMap.waiting;
+          const st = expired
+            ? { bg: COLORS.surfaceMuted, fg: COLORS.statusDelayed, label: 'Closed' }
+            : (statusMap[a.status] || statusMap.waiting);
           const isNow = isLive && pos === 0;
 
           return (
-            <View key={a.appointment_id} style={styles.apptCard} testID={`myq-appt-${a.appointment_id}`}>
+            <View
+              key={a.appointment_id}
+              style={[styles.apptCard, expired && styles.apptCardExpired]}
+              testID={`myq-appt-${a.appointment_id}`}
+            >
               <TouchableOpacity
                 testID={`myq-appt-card-${a.appointment_id}`}
                 activeOpacity={0.7}
@@ -258,8 +288,10 @@ export default function MyQueue() {
 
                 {/* Universal 3-metric tile row · IN QUEUE · WAITING TIME · AVG */}
                 <View style={styles.liveStatusHeader}>
-                  <Animated.View style={[styles.liveDot, { opacity: blink }]} />
-                  <Text style={styles.liveStatusTitle}>LIVE STATUS</Text>
+                  <Animated.View style={[styles.liveDot, expired && styles.liveDotExpired, { opacity: expired ? 0.4 : blink }]} />
+                  <Text style={[styles.liveStatusTitle, expired && styles.liveStatusTitleExpired]}>
+                    {expired ? 'INACTIVE' : 'LIVE STATUS'}
+                  </Text>
                 </View>
                 <View style={styles.metricsRow}>
                   <View style={styles.metricTile}>
@@ -289,24 +321,33 @@ export default function MyQueue() {
                 ) : null}
               </TouchableOpacity>
 
-              <View style={styles.actionRow}>
-                <TouchableOpacity
-                  testID={`myq-reschedule-${a.appointment_id}`}
-                  style={styles.rescheduleBtn}
-                  onPress={() => router.push(`/service/${a.service_id}?reschedule_appt=${a.appointment_id}`)}
-                >
-                  <Ionicons name="calendar-outline" size={14} color="#fff" />
-                  <Text style={styles.rescheduleText}>Reschedule</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  testID={`myq-cancel-${a.appointment_id}`}
-                  style={styles.cancelBtnOutline}
-                  onPress={() => { setCancelFor(a); setCancelReason(''); }}
-                >
-                  <Ionicons name="close-outline" size={14} color={COLORS.statusDelayed} />
-                  <Text style={styles.cancelBtnOutlineText}>Cancel</Text>
-                </TouchableOpacity>
-              </View>
+              {expired ? (
+                <View style={styles.expiredBanner}>
+                  <Ionicons name="lock-closed" size={14} color={COLORS.statusDelayed} />
+                  <Text style={styles.expiredBannerText}>
+                    This appointment date has passed. Please book a new slot.
+                  </Text>
+                </View>
+              ) : (
+                <View style={styles.actionRow}>
+                  <TouchableOpacity
+                    testID={`myq-reschedule-${a.appointment_id}`}
+                    style={styles.rescheduleBtn}
+                    onPress={() => router.push(`/service/${a.service_id}?reschedule_appt=${a.appointment_id}`)}
+                  >
+                    <Ionicons name="calendar-outline" size={14} color="#fff" />
+                    <Text style={styles.rescheduleText}>Reschedule</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    testID={`myq-cancel-${a.appointment_id}`}
+                    style={styles.cancelBtnOutline}
+                    onPress={() => { setCancelFor(a); setCancelReason(''); }}
+                  >
+                    <Ionicons name="close-outline" size={14} color={COLORS.statusDelayed} />
+                    <Text style={styles.cancelBtnOutlineText}>Cancel</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
             </View>
           );
         })}
@@ -357,6 +398,22 @@ const styles = StyleSheet.create({
   apptCard: {
     backgroundColor: COLORS.surface, borderRadius: RADIUS.card,
     borderWidth: 1, borderColor: COLORS.border, padding: SPACING.md, gap: SPACING.sm,
+  },
+  apptCardExpired: {
+    backgroundColor: COLORS.surfaceMuted,
+    borderColor: COLORS.statusDelayed + '33',
+    opacity: 0.85,
+  },
+  liveDotExpired: { backgroundColor: COLORS.textMuted },
+  liveStatusTitleExpired: { color: COLORS.statusDelayed },
+  expiredBanner: {
+    flexDirection: 'row', alignItems: 'center', gap: 6,
+    paddingVertical: 10, paddingHorizontal: SPACING.md,
+    backgroundColor: COLORS.statusDelayedBg, borderRadius: RADIUS.input,
+    borderWidth: 1, borderColor: COLORS.statusDelayed + '33',
+  },
+  expiredBannerText: {
+    flex: 1, fontSize: 12, fontWeight: '600', color: COLORS.statusDelayed,
   },
   apptHeader: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm },
   svcName: { fontSize: 18, fontWeight: '600', color: COLORS.textMain },

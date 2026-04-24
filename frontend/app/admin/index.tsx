@@ -103,36 +103,7 @@ export default function AdminDashboard() {
           )) : <Text style={styles.empty}>No appointments yet.</Text>}
         </View>
 
-        <View style={styles.quickRow}>
-          <TouchableOpacity style={styles.quick} onPress={() => router.push('/admin/live')} testID="quick-live">
-            <Ionicons name="pulse-outline" size={22} color={COLORS.statusRunning} />
-            <Text style={styles.quickText}>Live clients</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.quick} onPress={() => router.push('/admin/stats/appointments')} testID="quick-appts">
-            <Ionicons name="calendar-outline" size={22} color={COLORS.accent} />
-            <Text style={styles.quickText}>All appointments</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.quick} onPress={() => router.push('/admin/clients')}>
-            <Ionicons name="briefcase-outline" size={22} color={COLORS.accent} />
-            <Text style={styles.quickText}>Manage clients</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.quick} onPress={() => router.push('/admin/customers')}>
-            <Ionicons name="people-outline" size={22} color={COLORS.accent} />
-            <Text style={styles.quickText}>Manage customers</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.quick} onPress={() => router.push('/admin/categories')}>
-            <Ionicons name="grid-outline" size={22} color={COLORS.accent} />
-            <Text style={styles.quickText}>Categories</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.quick} onPress={() => router.push('/admin/subscription')} testID="quick-subscription">
-            <Ionicons name="card-outline" size={22} color={COLORS.accent} />
-            <Text style={styles.quickText}>Subscriptions</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.quick} onPress={() => router.push('/admin/tools')} testID="quick-tools">
-            <Ionicons name="construct-outline" size={22} color={COLORS.accent} />
-            <Text style={styles.quickText}>Broadcast & Export</Text>
-          </TouchableOpacity>
-        </View>
+        {/* Shortcuts removed — all admin destinations live in the Menu tab now */}
 
         <Text style={styles.overall}>Total appointments across system: <Text style={styles.overallBold}>{stats?.appointments.total ?? 0}</Text></Text>
       </ScrollView>

@@ -47,7 +47,6 @@ export default function AdminMenu() {
     {
       title: 'ACCOUNT',
       items: [
-        { key: 'profile', title: 'Admin profile', subtitle: 'Email, password, session', icon: 'shield-checkmark-outline', color: COLORS.textMain, href: '/admin/profile' },
         { key: 'logout', title: 'Sign out', subtitle: 'End this admin session', icon: 'log-out-outline', color: COLORS.statusDelayed, onPress: onLogout },
       ],
     },
@@ -69,18 +68,7 @@ export default function AdminMenu() {
           </View>
         </View>
 
-        {/* Quick row — top actions always visible */}
-        <View style={styles.quickRow}>
-          <TouchableOpacity style={styles.quickCard} onPress={() => router.push('/admin/')} testID="menu-quick-dashboard">
-            <Ionicons name="speedometer" size={22} color={COLORS.accent} />
-            <Text style={styles.quickLabel}>Dashboard</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.quickCard} onPress={() => router.push('/admin/live')} testID="menu-quick-live">
-            <Ionicons name="pulse" size={22} color={COLORS.statusRunning} />
-            <Text style={styles.quickLabel}>Live clients</Text>
-          </TouchableOpacity>
-        </View>
-
+        {/* Quick jumps (Dashboard / Live / Profile) live in the bottom tab bar now, no need to duplicate */}
         {sections.map((sec) => (
           <View key={sec.title} style={{ gap: SPACING.sm }}>
             <Text style={styles.sectionLabel}>{sec.title}</Text>

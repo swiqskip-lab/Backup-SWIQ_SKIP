@@ -4,15 +4,16 @@ import { Ionicons } from '@expo/vector-icons';
 import { COLORS } from '../../theme';
 
 /**
- * Simpler 3-tab admin bar:
+ * Simpler 4-tab admin bar:
  *   · Dashboard  — overview & KPIs
  *   · Live       — real-time client status grid
- *   · Menu       — hamburger-style list with every other admin destination
+ *   · Profile    — admin account
+ *   · Menu       — hamburger-style list with the remaining admin destinations
  *
- * All secondary screens (clients, customers, categories, subscription, tools, profile,
- * customer/[id], client/[id], stats/[metric]) stay reachable via router.push() from
- * the Dashboard quick-actions or the Menu screen. They are hidden from the tab bar
- * with `href: null`.
+ * Secondary screens (clients, customers, categories, subscription, tools,
+ * customer/[id], client/[id], stats/[metric]) stay reachable via router.push()
+ * from the Dashboard quick-actions or the Menu screen. They are hidden from the
+ * tab bar with `href: null`.
  */
 export default function AdminLayout() {
   const hidden = { href: null as any };
@@ -47,6 +48,13 @@ export default function AdminLayout() {
         }}
       />
       <Tabs.Screen
+        name="profile"
+        options={{
+          title: 'Profile',
+          tabBarIcon: ({ color, size }) => <Ionicons name="shield-checkmark-outline" size={size} color={color} />,
+        }}
+      />
+      <Tabs.Screen
         name="menu"
         options={{
           title: 'Menu',
@@ -60,7 +68,6 @@ export default function AdminLayout() {
       <Tabs.Screen name="categories" options={hidden} />
       <Tabs.Screen name="subscription" options={hidden} />
       <Tabs.Screen name="tools" options={hidden} />
-      <Tabs.Screen name="profile" options={hidden} />
     </Tabs>
   );
 }

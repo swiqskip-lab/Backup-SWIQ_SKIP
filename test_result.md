@@ -537,6 +537,67 @@ test_plan:
 agent_communication:
   - agent: "testing"
     message: |
+      Doctor analytics + assistant management + owner_only tightening regression (2026-04-22):
+      /app/backend_test.py 27/27 PASS against the public preview URL.
+
+      PART A — Doctor analytics (3/3 PASS):
+        A1 GET /api/staff/analytics?days=14 as doctor -> 200 with required shape
+           {daily[14], by_status, hour_heatmap(24), top_customers, cancel_reasons, totals}.
+           totals keys present: booked/completed/cancelled/skipped/pending
+           (sample: booked=36, completed=4, cancelled=11, pending=11).
+        A2 Same endpoint as assistant (nurse@queuelive.com) -> 403
+           {"detail":"Doctor-only · assistant accounts are view-only"}.
+        A3 Same endpoint as customer (demo@queuelive.com) -> 403.
+
+      PART B — Assistants CRUD (6/6 PASS):
+        B4  GET /api/staff/assistants as doctor -> list of 1 that includes nurse@queuelive.com.
+        B5  POST /api/staff/assistants as doctor with unique email -> 200; response has
+            staff_role="assistant" and service_id bound to doctor's service (svc_demo_clinic).
+        B6  POST same email again -> 400 {"detail":"Email already registered"}.
+        B7  DELETE /api/staff/assistants/{user_id} as doctor -> 200 {"ok":true}; subsequent
+            GET confirms removal.
+        B8a GET /api/staff/assistants as customer -> 403.
+        B8b GET /api/staff/assistants as nurse (assistant) -> 403.
+
+      PART C — Authorization tightening on owner-only endpoints (all PASS):
+        Server paths (review request used slightly different names — documenting actual paths):
+          POST /api/services/{id}/status               (review called "/update-status")
+          POST /api/services/{id}/call-next
+          POST /api/services/{id}/walk-in              (review called "/add-walkin")
+          POST /api/services/{id}/complete/{appt_id}   (review called "/appointments/{id}/complete")
+        C9a/b/c status pause/resume/close as nurse -> 403.
+        C10 call-next as nurse -> 403 "Doctor-only · assistant accounts are view-only".
+        C11 walk-in as nurse -> 403.
+        C12a complete/{appt} as nurse -> 403.
+        C12b /appointments/{id}/skip as nurse -> 404. NOTE: there is NO such route
+             registered. server.py line 989 `async def skip_appointment(...)` is missing
+             its `@api_router.post(...)` decorator (likely removed when the complete endpoint
+             was inserted above it at line 988). This function is therefore dead code —
+             there is no way today for anyone (owner or assistant) to mark an appointment
+             "skipped" via HTTP. Security-wise it's fine (no privilege escalation), but
+             the feature itself is missing. Main agent please add:
+               @api_router.post("/appointments/{appointment_id}/skip")
+             OR
+               @api_router.post("/services/{service_id}/skip/{appointment_id}")
+             above the existing function body.
+        C13a/b/c/d Same endpoints as doctor -> all 200 (status running, call-next,
+             walk-in created appt_163077fc71, complete smoke -> ok).
+        C14 POST /api/services/{id}/availability as nurse -> 403 (regression).
+
+      PART D — Existing regression (4/4 PASS):
+        15 Login still works for admin / doctor / nurse (assistant) / customer.
+        16 Customer can book — picked 2026-04-27 09:00, appt appt_95c4077904 created (cleaned up).
+        17 GET /api/notifications (customer) -> 200 with {notifications:[], unread_count:int}.
+        18 GET /api/admin/export/customers.csv (admin) -> 200, content-type text/csv,
+           header "user_id,name,email,phone,address,appointment_count,created_at".
+
+      Service state restored to status="running" by test. One smoke walk-in appointment
+      was created by the doctor (appt_163077fc71, "Smoke Walkin") and marked done; the
+      customer booking (appt_95c4077904) was deleted at end of test. No backend code
+      was modified by testing agent.
+
+  - agent: "testing"
+    message: |
       Review request (notifications + broadcast + CSV export + regression) verified via
       /app/backend_test.py against the public preview URL. 28/29 checks PASS.
 

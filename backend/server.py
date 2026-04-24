@@ -225,6 +225,14 @@ async def require_admin(user: User = Depends(get_current_user)) -> User:
         raise HTTPException(403, "Admin only")
     return user
 
+async def require_owner_only(user: User = Depends(get_current_user)) -> User:
+    """Strict: ONLY the doctor/owner (or admin on their behalf). Rejects assistants."""
+    if user.role == "admin":
+        return user
+    if user.role == "staff" and (user.staff_role or "owner") == "owner":
+        return user
+    raise HTTPException(403, "Doctor-only · assistant accounts are view-only")
+
 
 # ============ NOTIFICATIONS ============
 class UserWSManager:
@@ -505,7 +513,7 @@ async def create_service(body: ServiceCreate, user: User = Depends(require_admin
     return Service(**doc)
 
 @api_router.post("/services/{service_id}/status", response_model=Service)
-async def update_status(service_id: str, body: StatusUpdateIn, user: User = Depends(require_staff)):
+async def update_status(service_id: str, body: StatusUpdateIn, user: User = Depends(require_owner_only)):
     if body.status not in ("running", "paused", "closed"):
         raise HTTPException(400, "Invalid status")
     res = await db.services.find_one_and_update(
@@ -935,7 +943,7 @@ async def get_user(user_id: str, req_user: User = Depends(require_staff)):
 
 # ============ STAFF CONTROL ============
 @api_router.post("/services/{service_id}/call-next")
-async def call_next(service_id: str, user: User = Depends(require_staff)):
+async def call_next(service_id: str, user: User = Depends(require_owner_only)):
     # finish current serving
     await db.appointments.update_many(
         {"service_id": service_id, "status": "serving"},
@@ -978,7 +986,7 @@ async def call_next(service_id: str, user: User = Depends(require_staff)):
     except Exception as e:
         logger.warning(f"notify err on call_next: {e}")
     return {"next": nxt}
-async def skip_appointment(service_id: str, appointment_id: str, user: User = Depends(require_staff)):
+async def skip_appointment(service_id: str, appointment_id: str, user: User = Depends(require_owner_only)):
     await db.appointments.update_one(
         {"appointment_id": appointment_id},
         {"$set": {"status": "skipped", "finished_at": datetime.now(timezone.utc)}},
@@ -987,7 +995,7 @@ async def skip_appointment(service_id: str, appointment_id: str, user: User = De
     return {"ok": True}
 
 @api_router.post("/services/{service_id}/walk-in", response_model=Appointment)
-async def add_walkin(service_id: str, body: WalkInIn, user: User = Depends(require_staff)):
+async def add_walkin(service_id: str, body: WalkInIn, user: User = Depends(require_owner_only)):
     """Staff manually adds a walk-in customer (not registered in app) to the queue."""
     service = await db.services.find_one({"service_id": service_id}, {"_id": 0})
     if not service:
@@ -1023,7 +1031,7 @@ async def add_walkin(service_id: str, body: WalkInIn, user: User = Depends(requi
     return Appointment(**doc)
 
 @api_router.post("/services/{service_id}/complete/{appointment_id}")
-async def complete_appointment(service_id: str, appointment_id: str, user: User = Depends(require_staff)):
+async def complete_appointment(service_id: str, appointment_id: str, user: User = Depends(require_owner_only)):
     await db.appointments.update_one(
         {"appointment_id": appointment_id},
         {"$set": {"status": "done", "finished_at": datetime.now(timezone.utc)}},
@@ -1875,6 +1883,138 @@ async def delete_promo(code: str, user: User = Depends(require_admin)):
 @api_router.get("/")
 async def root():
     return {"app": "QueueLive API", "status": "running"}
+
+# ============ DOCTOR/OWNER ANALYTICS ============
+@api_router.get("/staff/analytics")
+async def staff_analytics(days: int = 14, user: User = Depends(require_owner_only)):
+    """Rich analytics for the doctor on their own service."""
+    if user.role == "admin":
+        # Admin may pass ?service_id=... but for now we require the caller to be an owner
+        return {"error": "admin should use /admin/clients/{id}/overview"}
+    service_id = user.service_id
+    if not service_id:
+        return {"daily": [], "by_status": {}, "hour_heatmap": {}, "top_customers": [], "cancel_reasons": [], "totals": {}}
+    today = datetime.now(timezone.utc).date()
+    start = today - timedelta(days=days - 1)
+
+    # Load last N days of appointments
+    appts = await db.appointments.find(
+        {"service_id": service_id, "booked_at": {"$gte": datetime(start.year, start.month, start.day, tzinfo=timezone.utc)}},
+        {"_id": 0},
+    ).to_list(10000)
+
+    # Daily bucket
+    daily: Dict[str, Dict[str, int]] = {}
+    for i in range(days):
+        d = (start + timedelta(days=i)).isoformat()
+        daily[d] = {"date": d, "booked": 0, "completed": 0, "cancelled": 0, "skipped": 0}
+    by_status: Dict[str, int] = {}
+    hour_heatmap: Dict[int, int] = {h: 0 for h in range(24)}
+    top_customers: Dict[str, Dict] = {}
+    cancel_reasons: Dict[str, int] = {}
+    for a in appts:
+        dkey = (a["booked_at"].date() if hasattr(a.get("booked_at"), "date") else today).isoformat()
+        if dkey not in daily:
+            continue
+        daily[dkey]["booked"] += 1
+        status = a.get("status", "waiting")
+        by_status[status] = by_status.get(status, 0) + 1
+        if status == "done":
+            daily[dkey]["completed"] += 1
+        elif status == "cancelled":
+            daily[dkey]["cancelled"] += 1
+            r = (a.get("cancellation_reason") or "—").strip() or "—"
+            cancel_reasons[r] = cancel_reasons.get(r, 0) + 1
+        elif status == "skipped":
+            daily[dkey]["skipped"] += 1
+        # Hour heatmap
+        sch_t = a.get("scheduled_time")
+        try:
+            if sch_t:
+                h = int(str(sch_t).split(":")[0])
+                hour_heatmap[h] = hour_heatmap.get(h, 0) + 1
+        except Exception:
+            pass
+        # Top customers
+        uid = a.get("user_id")
+        if uid and not str(uid).startswith("walkin_"):
+            if uid not in top_customers:
+                top_customers[uid] = {"user_id": uid, "name": a.get("user_name", "—"), "count": 0}
+            top_customers[uid]["count"] += 1
+    top_list = sorted(top_customers.values(), key=lambda x: x["count"], reverse=True)[:5]
+    totals = {
+        "booked": len(appts),
+        "completed": by_status.get("done", 0),
+        "cancelled": by_status.get("cancelled", 0),
+        "skipped": by_status.get("skipped", 0),
+        "pending": by_status.get("waiting", 0) + by_status.get("scheduled", 0) + by_status.get("serving", 0),
+    }
+    return {
+        "days": days,
+        "daily": list(daily.values()),
+        "by_status": by_status,
+        "hour_heatmap": hour_heatmap,
+        "top_customers": top_list,
+        "cancel_reasons": [{"reason": r, "count": c} for r, c in sorted(cancel_reasons.items(), key=lambda x: -x[1])][:5],
+        "totals": totals,
+    }
+
+# ============ DOCTOR-MANAGED ASSISTANTS ============
+class AssistantCreateIn(BaseModel):
+    name: str
+    email: str
+    password: str
+    phone: Optional[str] = None
+
+@api_router.get("/staff/assistants")
+async def list_assistants(user: User = Depends(require_owner_only)):
+    if user.role == "admin":
+        return []
+    if not user.service_id:
+        return []
+    docs = await db.users.find(
+        {"role": "staff", "staff_role": "assistant", "service_id": user.service_id},
+        {"_id": 0, "password": 0},
+    ).sort("created_at", -1).to_list(100)
+    return docs
+
+@api_router.post("/staff/assistants")
+async def create_assistant(body: AssistantCreateIn, user: User = Depends(require_owner_only)):
+    if user.role == "admin":
+        raise HTTPException(400, "Admins should use the admin users endpoint")
+    if not user.service_id:
+        raise HTTPException(400, "No service associated with this doctor")
+    email = body.email.strip().lower()
+    if await db.users.find_one({"email": email}):
+        raise HTTPException(400, "Email already registered")
+    doc = {
+        "user_id": f"user_{uuid.uuid4().hex[:10]}",
+        "name": body.name.strip(),
+        "email": email,
+        "phone": body.phone,
+        "password": hash_password(body.password),
+        "role": "staff",
+        "staff_role": "assistant",
+        "service_id": user.service_id,
+        "created_at": datetime.now(timezone.utc),
+    }
+    await db.users.insert_one(doc)
+    doc.pop("_id", None)
+    doc.pop("password", None)
+    return doc
+
+@api_router.delete("/staff/assistants/{user_id}")
+async def delete_assistant(user_id: str, user: User = Depends(require_owner_only)):
+    if user.role == "admin":
+        raise HTTPException(400, "Admins should use the admin users endpoint")
+    # Confirm target is assistant under doctor's service
+    target = await db.users.find_one({"user_id": user_id}, {"_id": 0, "role": 1, "staff_role": 1, "service_id": 1})
+    if not target:
+        raise HTTPException(404, "Not found")
+    if target.get("role") != "staff" or target.get("staff_role") != "assistant" or target.get("service_id") != user.service_id:
+        raise HTTPException(403, "Can only delete your own assistants")
+    await db.users.delete_one({"user_id": user_id})
+    return {"ok": True}
 
 @api_router.get("/categories/top")
 async def top_per_category(user: User = Depends(get_current_user)):

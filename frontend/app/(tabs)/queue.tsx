@@ -209,7 +209,7 @@ export default function MyQueue() {
                     <>
                       <Text style={styles.youArePrefix}>YOU ARE</Text>
                       <Text style={styles.positionText}>#{pos}</Text>
-                      <Text style={styles.positionSub}>~{eta} min wait</Text>
+                      <Text style={styles.positionSub}>~{eta} min waiting time</Text>
                     </>
                   )}
                 </Animated.View>
@@ -230,14 +230,24 @@ export default function MyQueue() {
                 </Text>
               ) : null}
 
-              <TouchableOpacity
-                testID={`myq-cancel-${a.appointment_id}`}
-                style={styles.cancelRow}
-                onPress={() => { setCancelFor(a); setCancelReason(''); }}
-              >
-                <Ionicons name="exit-outline" size={16} color={COLORS.statusDelayed} />
-                <Text style={styles.cancelText}>Cancel appointment</Text>
-              </TouchableOpacity>
+              <View style={styles.actionRow}>
+                <TouchableOpacity
+                  testID={`myq-reschedule-${a.appointment_id}`}
+                  style={styles.rescheduleBtn}
+                  onPress={() => router.push(`/service/${a.service_id}?reschedule_appt=${a.appointment_id}`)}
+                >
+                  <Ionicons name="calendar-outline" size={14} color="#fff" />
+                  <Text style={styles.rescheduleText}>Reschedule</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  testID={`myq-cancel-${a.appointment_id}`}
+                  style={styles.cancelBtnOutline}
+                  onPress={() => { setCancelFor(a); setCancelReason(''); }}
+                >
+                  <Ionicons name="close-outline" size={14} color={COLORS.statusDelayed} />
+                  <Text style={styles.cancelBtnOutlineText}>Cancel</Text>
+                </TouchableOpacity>
+              </View>
             </View>
           );
         })}
@@ -309,6 +319,18 @@ const styles = StyleSheet.create({
   schedTime: { fontSize: 13, color: COLORS.textMuted, marginTop: 2 },
   tokenText: { fontSize: 18, fontWeight: '700', color: COLORS.accent },
   rescheduledNote: { fontSize: 11, color: COLORS.statusPaused, fontStyle: 'italic', textAlign: 'center' },
+  actionRow: { flexDirection: 'row', gap: 8, marginTop: SPACING.sm },
+  rescheduleBtn: {
+    flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
+    paddingVertical: 11, borderRadius: RADIUS.pill, backgroundColor: COLORS.primary,
+  },
+  rescheduleText: { color: '#fff', fontSize: 13, fontWeight: '700', letterSpacing: 0.3 },
+  cancelBtnOutline: {
+    flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
+    paddingVertical: 11, borderRadius: RADIUS.pill,
+    backgroundColor: COLORS.surface, borderWidth: 1.5, borderColor: COLORS.statusDelayed,
+  },
+  cancelBtnOutlineText: { color: COLORS.statusDelayed, fontSize: 13, fontWeight: '700', letterSpacing: 0.3 },
   cancelRow: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
     paddingVertical: 10, marginTop: 4,

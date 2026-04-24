@@ -1876,6 +1876,32 @@ async def delete_promo(code: str, user: User = Depends(require_admin)):
 async def root():
     return {"app": "QueueLive API", "status": "running"}
 
+@api_router.get("/categories/top")
+async def top_per_category(user: User = Depends(get_current_user)):
+    """Return the most-popular service per category (by total appointments)."""
+    cats = await db.services.distinct("category")
+    out: List[Dict] = []
+    for cat in cats:
+        if not cat:
+            continue
+        pipeline = [
+            {"$match": {"category": cat}},
+            {"$lookup": {"from": "appointments", "localField": "service_id", "foreignField": "service_id", "as": "appts"}},
+            {"$project": {
+                "_id": 0, "service_id": 1, "name": 1, "category": 1, "image_url": 1,
+                "provider_name": 1, "location": 1, "status": 1,
+                "total_bookings": {"$size": "$appts"},
+            }},
+            {"$sort": {"total_bookings": -1, "name": 1}},
+            {"$limit": 1},
+        ]
+        res = await db.services.aggregate(pipeline).to_list(1)
+        if res:
+            out.append(res[0])
+    # sort alphabetically by category for stability
+    out.sort(key=lambda x: x.get("category", ""))
+    return out
+
 # ============ NOTIFICATION ROUTES ============
 @api_router.get("/notifications")
 async def list_notifications(unread_only: bool = False, user: User = Depends(get_current_user)):

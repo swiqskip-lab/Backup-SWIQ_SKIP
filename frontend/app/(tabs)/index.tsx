@@ -49,15 +49,18 @@ export default function Discover() {
   const [cat, setCat] = useState('all');
   const [code, setCode] = useState('');
   const [codeLoading, setCodeLoading] = useState(false);
+  const [topByCategory, setTopByCategory] = useState<any[]>([]);
 
   const load = useCallback(async () => {
     try {
-      const [srv, act] = await Promise.all([
+      const [srv, act, top] = await Promise.all([
         apiRequest('/services', { method: 'GET' }, token),
         apiRequest('/appointments/active', { method: 'GET' }, token),
+        apiRequest('/categories/top', { method: 'GET' }, token).catch(() => []),
       ]);
       setServices(srv);
       setActive(act.active);
+      setTopByCategory(top || []);
     } catch (e) {
       // silent
     } finally {
@@ -135,19 +138,64 @@ export default function Discover() {
           <TouchableOpacity
             testID="discover-active-banner"
             onPress={() => router.push('/(tabs)/queue')}
-            style={styles.activeBanner}
+            style={[styles.activeBanner, active.position === 1 && styles.activeBannerHero]}
           >
             <View style={{ flex: 1 }}>
-              <Text style={styles.activeCaption}>YOU ARE IN QUEUE</Text>
-              <Text style={styles.activeTitle}>
-                {active.position === 0 ? 'Now Serving' : `Position #${active.position}`}
-              </Text>
-              <Text style={styles.activeSub}>
-                {active.service_name} · ~{active.eta_minutes} min wait
-              </Text>
+              {active.position === 1 ? (
+                <>
+                  <Text style={[styles.activeCaption, { color: '#FFE680' }]}>🎉 YOU'RE #1 · UP NEXT</Text>
+                  <Text style={[styles.activeTitle, { fontSize: 28 }]}>Get ready!</Text>
+                  <Text style={styles.activeSub}>
+                    {active.service_name} · ~{active.eta_minutes} min waiting time
+                  </Text>
+                </>
+              ) : active.position === 0 ? (
+                <>
+                  <Text style={styles.activeCaption}>IT'S YOUR TURN</Text>
+                  <Text style={styles.activeTitle}>Now Serving</Text>
+                  <Text style={styles.activeSub}>{active.service_name} · Please head in</Text>
+                </>
+              ) : (
+                <>
+                  <Text style={styles.activeCaption}>YOU ARE IN QUEUE</Text>
+                  <Text style={styles.activeTitle}>Position #{active.position}</Text>
+                  <Text style={styles.activeSub}>
+                    {active.service_name} · ~{active.eta_minutes} min waiting time
+                  </Text>
+                </>
+              )}
             </View>
             <Ionicons name="arrow-forward-circle" size={44} color={COLORS.surface} />
           </TouchableOpacity>
+        ) : null}
+
+        {topByCategory.length > 0 ? (
+          <View testID="home-top-cards">
+            <View style={styles.topHead}>
+              <Ionicons name="trophy" size={14} color={COLORS.accent} />
+              <Text style={styles.topHeadText}>#1 IN EACH CATEGORY</Text>
+            </View>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10 }}>
+              {topByCategory.map((t) => (
+                <TouchableOpacity
+                  key={t.service_id}
+                  testID={`top-card-${t.category}`}
+                  onPress={() => router.push(`/service/${t.service_id}`)}
+                  style={styles.topCard}
+                >
+                  <Image source={{ uri: t.image_url }} style={styles.topImage} />
+                  <View style={styles.topOverlay}>
+                    <View style={styles.topBadge}>
+                      <Ionicons name="trophy" size={10} color="#fff" />
+                      <Text style={styles.topBadgeText}>#1 · {String(t.category || '').toUpperCase()}</Text>
+                    </View>
+                    <Text style={styles.topName} numberOfLines={1}>{t.name}</Text>
+                    <Text style={styles.topProv} numberOfLines={1}>{t.provider_name || t.location}</Text>
+                  </View>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+          </View>
         ) : null}
 
         <View style={styles.codeBox}>
@@ -283,9 +331,33 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: SPACING.md,
   },
+  activeBannerHero: { backgroundColor: '#B8860B' },
   activeCaption: { color: '#B8C5CB', fontSize: 11, letterSpacing: 1.5, fontWeight: '600' },
   activeTitle: { color: '#fff', fontSize: 26, fontWeight: '600', marginTop: 4 },
   activeSub: { color: '#D5DCE0', fontSize: 13, marginTop: 2 },
+  // Top #1-in-category cards
+  topHead: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4, marginBottom: 6 },
+  topHeadText: { fontSize: 11, letterSpacing: 1.5, fontWeight: '800', color: COLORS.accent },
+  topCard: {
+    width: 220, height: 120, borderRadius: RADIUS.card, overflow: 'hidden',
+    backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border,
+  },
+  topImage: { width: '100%', height: '100%', position: 'absolute' },
+  topOverlay: {
+    position: 'absolute', left: 0, right: 0, bottom: 0,
+    padding: 10, backgroundColor: 'rgba(12,27,41,0.78)',
+    gap: 3,
+  },
+  topBadge: {
+    flexDirection: 'row', alignItems: 'center', gap: 4,
+    backgroundColor: COLORS.accent,
+    alignSelf: 'flex-start',
+    paddingHorizontal: 6, paddingVertical: 2, borderRadius: 10,
+    marginBottom: 3,
+  },
+  topBadgeText: { color: '#fff', fontSize: 9, fontWeight: '800', letterSpacing: 0.5 },
+  topName: { color: '#fff', fontSize: 13, fontWeight: '700' },
+  topProv: { color: '#D5DCE0', fontSize: 10 },
   catRow: { gap: SPACING.sm, paddingRight: SPACING.lg, paddingVertical: 4 },
   catPill: {
     flexDirection: 'row',

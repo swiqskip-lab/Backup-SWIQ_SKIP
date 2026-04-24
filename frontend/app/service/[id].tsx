@@ -22,7 +22,8 @@ import { COLORS, SPACING, RADIUS } from '../../theme';
 import { to12h, prettyDate } from '../../utils/time';
 
 export default function ServiceDetail() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, reschedule_appt } = useLocalSearchParams<{ id: string; reschedule_appt?: string }>();
+  const isReschedule = !!reschedule_appt;
   const router = useRouter();
   const { token, user } = useAuth();
   const [service, setService] = useState<any>(null);
@@ -96,6 +97,26 @@ export default function ServiceDetail() {
   const onBook = async () => {
     setBooking(true);
     try {
+      if (isReschedule) {
+        // Reschedule flow — needs new date + time
+        if (!selectedDate || !selectedSlot) {
+          Alert.alert('Pick a slot', 'Please choose a new date and time first.');
+          setBooking(false);
+          return;
+        }
+        await apiRequest(`/appointments/${reschedule_appt}/reschedule`, {
+          method: 'POST',
+          body: JSON.stringify({ scheduled_date: selectedDate, scheduled_time: selectedSlot }),
+        }, token);
+        setBookedSuccess(`Rescheduled to ${prettyDate(selectedDate)} at ${to12h(selectedSlot)}`);
+        successScale.setValue(0);
+        Animated.spring(successScale, { toValue: 1, friction: 5, useNativeDriver: true }).start();
+        setTimeout(() => {
+          setBookedSuccess(null);
+          router.replace('/(tabs)/queue');
+        }, 1800);
+        return;
+      }
       const body: any = { service_id: id, phone: (user as any)?.phone || '' };
       if (selectedDate && selectedSlot) {
         body.scheduled_date = selectedDate;
@@ -114,7 +135,7 @@ export default function ServiceDetail() {
         router.replace(selectedDate ? '/(tabs)/appointments' : '/(tabs)/queue');
       }, 1800);
     } catch (e: any) {
-      Alert.alert('Could not book', e.message);
+      Alert.alert(isReschedule ? 'Could not reschedule' : 'Could not book', e.message);
     } finally {
       setBooking(false);
     }
@@ -157,88 +178,11 @@ export default function ServiceDetail() {
           <Text style={styles.provider}>with {service.provider_name}</Text>
           <Text style={styles.location}>{service.location}</Text>
 
-          {service.client_code ? (
-            <View style={styles.codeCard}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.codeLabel}>PROVIDER CODE</Text>
-                <View style={styles.codeRow}>
-                  <Text style={styles.codeValue} testID="service-client-code">{service.client_code}</Text>
-                  <TouchableOpacity
-                    testID="service-copy-code"
-                    style={styles.copyInline}
-                    onPress={async () => {
-                      await Clipboard.setStringAsync(service.client_code);
-                      Alert.alert('Copied', `Code ${service.client_code} copied`);
-                    }}
-                  >
-                    <Ionicons name="copy-outline" size={16} color={COLORS.accent} />
-                    <Text style={styles.copyInlineText}>Copy</Text>
-                  </TouchableOpacity>
-                </View>
-                <Text style={styles.codeHint}>Share so others can book instantly</Text>
-              </View>
-              <View style={styles.qrColumn}>
-                <Image
-                  source={{ uri: `https://api.qrserver.com/v1/create-qr-code/?size=300x300&margin=2&data=${encodeURIComponent(service.client_code)}` }}
-                  style={styles.qr}
-                />
-                <TouchableOpacity
-                  testID="service-share-qr"
-                  style={styles.shareBtn}
-                  onPress={async () => {
-                    const shareUrl = `https://api.qrserver.com/v1/create-qr-code/?size=600x600&margin=2&data=${encodeURIComponent(service.client_code)}`;
-                    try {
-                      await Share.share({
-                        message: `Scan this QR or use code ${service.client_code} to book with ${service.name} on SWIQ.\n${shareUrl}`,
-                        url: shareUrl,
-                        title: `SWIQ · ${service.name}`,
-                      });
-                    } catch {}
-                  }}
-                >
-                  <Ionicons name="share-outline" size={14} color="#fff" />
-                  <Text style={styles.shareText}>Share QR</Text>
-                </TouchableOpacity>
-              </View>
+          {isReschedule ? (
+            <View style={styles.reschedBanner}>
+              <Ionicons name="swap-horizontal" size={14} color="#fff" />
+              <Text style={styles.reschedBannerText}>Rescheduling existing appointment · Pick a new slot</Text>
             </View>
-          ) : null}
-
-          {/* Call + Directions (row) */}
-          <View style={styles.pairRow}>
-            <TouchableOpacity
-              testID="service-call-btn"
-              style={[styles.pairPill, { backgroundColor: COLORS.statusRunning }]}
-              onPress={() => {
-                const phone = service.provider_phone || '';
-                if (phone) Linking.openURL(`tel:${phone}`);
-                else if (service.provider_email) Linking.openURL(`mailto:${service.provider_email}?subject=Appointment%20question`);
-                else Alert.alert('No contact on file');
-              }}
-            >
-              <Ionicons name="call" size={16} color="#fff" />
-              <Text style={styles.pairText}>Call now</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              testID="service-directions-btn"
-              style={[styles.pairPill, { backgroundColor: COLORS.accent }]}
-              onPress={() => Linking.openURL(service.map_url || `https://maps.google.com/?q=${encodeURIComponent(service.location || service.name)}`)}
-            >
-              <Ionicons name="navigate" size={16} color="#fff" />
-              <Text style={styles.pairText}>Directions</Text>
-            </TouchableOpacity>
-          </View>
-
-          {/* Email (centered, own line) */}
-          {service.provider_email ? (
-            <TouchableOpacity
-              testID="service-email-btn"
-              style={styles.emailRow}
-              onPress={() => Linking.openURL(`mailto:${service.provider_email}`)}
-            >
-              <Ionicons name="mail-outline" size={14} color={COLORS.accent} />
-              <Text style={styles.emailText} numberOfLines={1}>{service.provider_email}</Text>
-            </TouchableOpacity>
           ) : null}
 
           {service.gallery && service.gallery.length > 0 ? (
@@ -260,7 +204,7 @@ export default function ServiceDetail() {
               <Text style={styles.statValue} testID="service-waiting-count">{waiting}</Text>
             </View>
             <View style={styles.statCard}>
-              <Text style={styles.statLabel}>YOUR ETA</Text>
+              <Text style={styles.statLabel}>WAITING TIME</Text>
               <Text style={styles.statValue}>~{etaForNew}m</Text>
             </View>
             <View style={styles.statCard}>
@@ -368,11 +312,97 @@ export default function ServiceDetail() {
             {booking ? <ActivityIndicator color="#fff" /> : (
               <Text style={styles.bookBtnText}>
                 {status === 'closed' ? 'Service closed' :
+                  isReschedule ?
+                    (selectedDate && selectedSlot
+                      ? `Reschedule to ${prettyDate(selectedDate)} at ${to12h(selectedSlot)}`
+                      : 'Pick a new slot to reschedule') :
                   selectedDate && selectedSlot ? `Book ${prettyDate(selectedDate)} at ${to12h(selectedSlot)}` :
                   `Join live queue · Token #${(snap?.queue?.length ?? 0) + 1}`}
               </Text>
             )}
           </TouchableOpacity>
+
+          {service.client_code ? (
+            <View style={styles.codeCard}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.codeLabel}>PROVIDER CODE</Text>
+                <View style={styles.codeRow}>
+                  <Text style={styles.codeValue} testID="service-client-code">{service.client_code}</Text>
+                  <TouchableOpacity
+                    testID="service-copy-code"
+                    style={styles.copyInline}
+                    onPress={async () => {
+                      await Clipboard.setStringAsync(service.client_code);
+                      Alert.alert('Copied', `Code ${service.client_code} copied`);
+                    }}
+                  >
+                    <Ionicons name="copy-outline" size={16} color={COLORS.accent} />
+                    <Text style={styles.copyInlineText}>Copy</Text>
+                  </TouchableOpacity>
+                </View>
+                <Text style={styles.codeHint}>Share so others can book instantly</Text>
+              </View>
+              <View style={styles.qrColumn}>
+                <Image
+                  source={{ uri: `https://api.qrserver.com/v1/create-qr-code/?size=300x300&margin=2&data=${encodeURIComponent(service.client_code)}` }}
+                  style={styles.qr}
+                />
+                <TouchableOpacity
+                  testID="service-share-qr"
+                  style={styles.shareBtn}
+                  onPress={async () => {
+                    const shareUrl = `https://api.qrserver.com/v1/create-qr-code/?size=600x600&margin=2&data=${encodeURIComponent(service.client_code)}`;
+                    try {
+                      await Share.share({
+                        message: `Scan this QR or use code ${service.client_code} to book with ${service.name} on SWIQ.\n${shareUrl}`,
+                        url: shareUrl,
+                        title: `SWIQ · ${service.name}`,
+                      });
+                    } catch {}
+                  }}
+                >
+                  <Ionicons name="share-outline" size={14} color="#fff" />
+                  <Text style={styles.shareText}>Share QR</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          ) : null}
+
+          {/* Secondary actions: Call + Directions */}
+          <View style={styles.pairRow}>
+            <TouchableOpacity
+              testID="service-call-btn"
+              style={[styles.pairPill, { backgroundColor: COLORS.statusRunning }]}
+              onPress={() => {
+                const phone = service.provider_phone || '';
+                if (phone) Linking.openURL(`tel:${phone}`);
+                else if (service.provider_email) Linking.openURL(`mailto:${service.provider_email}?subject=Appointment%20question`);
+                else Alert.alert('No contact on file');
+              }}
+            >
+              <Ionicons name="call" size={16} color="#fff" />
+              <Text style={styles.pairText}>Call now</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              testID="service-directions-btn"
+              style={[styles.pairPill, { backgroundColor: COLORS.accent }]}
+              onPress={() => Linking.openURL(service.map_url || `https://maps.google.com/?q=${encodeURIComponent(service.location || service.name)}`)}
+            >
+              <Ionicons name="navigate" size={16} color="#fff" />
+              <Text style={styles.pairText}>Directions</Text>
+            </TouchableOpacity>
+          </View>
+
+          {service.provider_email ? (
+            <TouchableOpacity
+              testID="service-email-btn"
+              style={styles.emailRow}
+              onPress={() => Linking.openURL(`mailto:${service.provider_email}`)}
+            >
+              <Ionicons name="mail-outline" size={14} color={COLORS.accent} />
+              <Text style={styles.emailText} numberOfLines={1}>{service.provider_email}</Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
       </ScrollView>
 
@@ -455,6 +485,13 @@ const styles = StyleSheet.create({
   },
   shareText: { fontSize: 11, color: '#fff', fontWeight: '600' },
   copyBtn: { display: 'none', width: 0, height: 0 },
+  reschedBanner: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
+    marginTop: SPACING.sm,
+    paddingVertical: 10, paddingHorizontal: 12,
+    borderRadius: RADIUS.pill, backgroundColor: COLORS.statusPaused,
+  },
+  reschedBannerText: { color: '#fff', fontSize: 12, fontWeight: '700', letterSpacing: 0.3 },
   pairRow: { flexDirection: 'row', gap: SPACING.sm, marginTop: SPACING.sm },
   pairPill: {
     flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center',

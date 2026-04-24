@@ -30,7 +30,7 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="queue"
         options={{
-          title: 'My Queue',
+          title: 'My Appointment',
           tabBarIcon: ({ color, size }) => <Ionicons name="pulse-outline" size={size} color={color} />,
         }}
       />

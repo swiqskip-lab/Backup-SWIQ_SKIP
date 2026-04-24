@@ -24,7 +24,7 @@ import { COLORS, SPACING, RADIUS } from '../../theme';
 import { to12h, prettyDate } from '../../utils/time';
 
 export default function StaffDashboard() {
-  const { user, token } = useAuth();
+  const { user, token, logout } = useAuth();
   const isOwner = user?.role === 'admin' || (user as any)?.staff_role !== 'assistant';
   const router = useRouter();
   const [services, setServices] = useState<any[]>([]);
@@ -52,6 +52,7 @@ export default function StaffDashboard() {
   const [stats, setStats] = useState<any>(null);
   const [bookingFilter, setBookingFilter] = useState<string>('all');
   const [subMeta, setSubMeta] = useState<{ enabled: boolean; status: string; days_left: number } | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
 
   useEffect(() => {
@@ -340,12 +341,38 @@ export default function StaffDashboard() {
     <SafeAreaView style={styles.safe}>
       <ScrollView contentContainerStyle={styles.container}>
         <View style={styles.headerRow}>
-          <TouchableOpacity testID="staff-back-btn" onPress={() => router.back()}>
-            <Ionicons name="arrow-back" size={22} color={COLORS.primary} />
+          <TouchableOpacity testID="staff-menu-btn" onPress={() => setMenuOpen(true)}>
+            <Ionicons name="menu" size={24} color={COLORS.primary} />
           </TouchableOpacity>
           <Text style={styles.title}>Staff Dashboard</Text>
           <NotificationBell />
         </View>
+
+        {/* HERO STAT TILES (Today at-a-glance) */}
+        {stats ? (
+          <View style={styles.heroStatRow} testID="staff-hero-stats">
+            {(() => {
+              const total = stats.total || 0;
+              const attended = stats.attended || 0;
+              const cancelled = (stats.cancelled_by_customer || 0) + (stats.cancelled_by_staff || 0);
+              const skipped = stats.skipped || 0;
+              const pending = Math.max(0, total - attended - cancelled - skipped);
+              const tiles = [
+                { label: 'BOOKED', value: total, bg: '#EAF2FF', fg: COLORS.primary, icon: 'calendar' },
+                { label: 'COMPLETED', value: attended, bg: '#E0F7E9', fg: '#1F6B3A', icon: 'checkmark-circle' },
+                { label: 'CANCELLED', value: cancelled, bg: COLORS.statusDelayedBg, fg: COLORS.statusDelayed, icon: 'close-circle' },
+                { label: 'PENDING', value: pending, bg: '#FFF3D6', fg: '#8B6B00', icon: 'hourglass' },
+              ];
+              return tiles.map((t) => (
+                <View key={t.label} style={[styles.heroTile, { backgroundColor: t.bg }]}>
+                  <Ionicons name={t.icon as any} size={16} color={t.fg} />
+                  <Text style={[styles.heroTileNum, { color: t.fg }]}>{t.value}</Text>
+                  <Text style={[styles.heroTileLbl, { color: t.fg }]}>{t.label}</Text>
+                </View>
+              ));
+            })()}
+          </View>
+        ) : null}
 
         {isAdmin && (
           <>
@@ -904,6 +931,36 @@ export default function StaffDashboard() {
 
       {/* Slot-level availability & day-off controls moved to Edit Profile ›
           Date-specific Availability section. */}
+
+      {/* Staff NAV MENU */}
+      <Modal visible={menuOpen} animationType="slide" transparent onRequestClose={() => setMenuOpen(false)}>
+        <View style={styles.modalRoot}>
+          <TouchableOpacity style={styles.modalBackdrop} activeOpacity={1} onPress={() => setMenuOpen(false)} />
+          <View style={[styles.modalCard, { maxHeight: '75%' }]}>
+            <View style={styles.modalHandle} />
+            <Text style={styles.modalTitle}>Menu</Text>
+            {[
+              { label: 'Edit Service & Gallery', icon: 'create-outline', show: isOwner, action: () => router.push('/edit-profile') },
+              { label: 'Availability (30 days)', icon: 'calendar-outline', show: isOwner, action: () => router.push('/edit-profile') },
+              { label: 'Subscription', icon: 'card-outline', show: isOwner && !!subMeta?.enabled, action: () => router.push('/subscription') },
+              { label: 'Notifications', icon: 'notifications-outline', show: true, action: () => router.push('/notifications') },
+              { label: 'Profile', icon: 'person-outline', show: true, action: () => router.push('/(tabs)/profile') },
+              { label: 'Log out', icon: 'log-out-outline', show: true, danger: true, action: () => { logout(); } },
+            ].filter((i) => i.show).map((item) => (
+              <TouchableOpacity
+                key={item.label}
+                testID={`staff-menu-${item.label.replace(/\s+/g, '-').toLowerCase()}`}
+                style={styles.menuRow}
+                onPress={() => { setMenuOpen(false); setTimeout(item.action, 120); }}
+              >
+                <Ionicons name={item.icon as any} size={20} color={item.danger ? COLORS.statusDelayed : COLORS.primary} />
+                <Text style={[styles.menuLabel, item.danger && { color: COLORS.statusDelayed }]}>{item.label}</Text>
+                {!item.danger ? <Ionicons name="chevron-forward" size={16} color={COLORS.textMuted} /> : null}
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -1014,6 +1071,21 @@ const styles = StyleSheet.create({
   },
   subCardTitle: { fontSize: 14, fontWeight: '700', color: COLORS.primary },
   subCardSub: { fontSize: 11, color: COLORS.textMuted, marginTop: 2 },
+  // Hero stat tiles
+  heroStatRow: { flexDirection: 'row', gap: 6, marginBottom: SPACING.sm },
+  heroTile: {
+    flex: 1, paddingVertical: 10, paddingHorizontal: 6,
+    borderRadius: RADIUS.card, alignItems: 'center', gap: 2,
+  },
+  heroTileNum: { fontSize: 22, fontWeight: '800' },
+  heroTileLbl: { fontSize: 9, letterSpacing: 1, fontWeight: '800' },
+  // Menu modal
+  menuRow: {
+    flexDirection: 'row', alignItems: 'center', gap: 12,
+    paddingVertical: 14, paddingHorizontal: 4,
+    borderBottomWidth: 1, borderBottomColor: COLORS.border,
+  },
+  menuLabel: { flex: 1, fontSize: 15, fontWeight: '600', color: COLORS.primary },
   assistantBanner: {
     flexDirection: 'row', alignItems: 'center', gap: 6,
     paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999,

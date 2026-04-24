@@ -119,6 +119,10 @@ export default function AdminLiveDashboard() {
                 </View>
               </View>
 
+              <View style={styles.liveStatusHeader}>
+                <View style={[styles.liveDot, { backgroundColor: st.dot }]} />
+                <Text style={styles.liveStatusTitle}>LIVE STATUS</Text>
+              </View>
               <View style={styles.metricRow}>
                 <Metric label="IN QUEUE" value={`${r.live_queue}`} highlight />
                 <Metric label="SERVING" value={r.now_serving ? `#${r.now_serving}` : '—'} />
@@ -196,6 +200,14 @@ const styles = StyleSheet.create({
   statusPill: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 4, borderRadius: RADIUS.pill, borderWidth: 1 },
   statusDot: { width: 7, height: 7, borderRadius: 4 },
   statusText: { fontSize: 11, fontWeight: '800', letterSpacing: 0.3 },
+  liveStatusHeader: {
+    flexDirection: 'row', alignItems: 'center', gap: 6,
+    marginTop: 2, marginBottom: 2,
+  },
+  liveDot: { width: 7, height: 7, borderRadius: 4 },
+  liveStatusTitle: {
+    fontSize: 10, fontWeight: '800', letterSpacing: 1.8, color: COLORS.primary,
+  },
   metricRow: { flexDirection: 'row', gap: 6 },
   metric: {
     flex: 1, alignItems: 'center', gap: 2,

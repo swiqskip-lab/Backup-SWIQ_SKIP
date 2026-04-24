@@ -142,6 +142,10 @@ export default function Discover() {
               )}
               <Text style={styles.activeService} numberOfLines={1}>{active.service_name}</Text>
 
+              <View style={styles.activeLiveStatusHeader}>
+                <View style={styles.activeLiveDot} />
+                <Text style={styles.activeLiveStatusTitle}>LIVE STATUS</Text>
+              </View>
               <View style={styles.activeMetricsRow}>
                 <View style={styles.activeMetric}>
                   <Text style={styles.activeMetricLabel}>TOKEN</Text>
@@ -332,8 +336,20 @@ const styles = StyleSheet.create({
   activeBannerHero: { backgroundColor: '#B8860B' },
   activeCaption: { color: '#B8C5CB', fontSize: 11, letterSpacing: 1.5, fontWeight: '700' },
   activeService: { color: '#fff', fontSize: 17, fontWeight: '600', marginTop: 6 },
+  activeLiveStatusHeader: {
+    flexDirection: 'row', alignItems: 'center', gap: 6,
+    marginTop: 12, marginBottom: 2,
+  },
+  activeLiveDot: {
+    width: 7, height: 7, borderRadius: 4,
+    backgroundColor: '#7BE495',
+  },
+  activeLiveStatusTitle: {
+    fontSize: 10, fontWeight: '800', letterSpacing: 1.8,
+    color: '#BFE6CC',
+  },
   activeMetricsRow: {
-    flexDirection: 'row', alignItems: 'center', marginTop: 12,
+    flexDirection: 'row', alignItems: 'center', marginTop: 6,
     backgroundColor: 'rgba(255,255,255,0.08)', borderRadius: 14, paddingVertical: 8, paddingHorizontal: 4,
   },
   activeMetric: { flex: 1, alignItems: 'center', gap: 2, paddingVertical: 2 },

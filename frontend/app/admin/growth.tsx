@@ -38,7 +38,7 @@ export default function AdminGrowth() {
   const { token } = useAuth();
   const router = useRouter();
   const [gran, setGran] = useState<Gran>('day');
-  const [days] = useState(30);
+  const [days, setDays] = useState<DayPreset>(7);
   const [data, setData] = useState<GrowthData | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -88,11 +88,29 @@ export default function AdminGrowth() {
             testID={`growth-gran-${g}`}
           >
             <Text style={[styles.granText, gran === g && styles.granTextActive]}>
-              {g === 'day' ? `Last ${days} days` : g === 'month' ? 'Last 12 months' : 'Last 5 years'}
+              {g === 'day' ? `Last ${days}d` : g === 'month' ? 'Months (12)' : 'Years (5)'}
             </Text>
           </TouchableOpacity>
         ))}
       </View>
+
+      {gran === 'day' ? (
+        <View style={styles.dayPresetRow}>
+          <Text style={styles.dayPresetLabel}>Window:</Text>
+          {([1, 7, 15, 30] as DayPreset[]).map((d) => (
+            <TouchableOpacity
+              key={d}
+              onPress={() => setDays(d)}
+              style={[styles.dayPresetChip, days === d && styles.dayPresetChipActive]}
+              testID={`growth-days-${d}`}
+            >
+              <Text style={[styles.dayPresetText, days === d && styles.dayPresetTextActive]}>
+                {d === 1 ? 'Today' : `${d}d`}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+      ) : null}
 
       <ScrollView
         contentContainerStyle={styles.container}
@@ -315,6 +333,12 @@ const styles = StyleSheet.create({
   granChipActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
   granText: { fontSize: 11, fontWeight: '700', color: COLORS.primary },
   granTextActive: { color: '#fff' },
+  dayPresetRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: SPACING.md, paddingBottom: SPACING.sm },
+  dayPresetLabel: { fontSize: 10, letterSpacing: 1.2, fontWeight: '800', color: COLORS.textMuted },
+  dayPresetChip: { flex: 1, alignItems: 'center', paddingVertical: 6, borderRadius: RADIUS.pill, backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border },
+  dayPresetChipActive: { backgroundColor: COLORS.accent, borderColor: COLORS.accent },
+  dayPresetText: { fontSize: 11, fontWeight: '700', color: COLORS.primary },
+  dayPresetTextActive: { color: '#fff' },
   container: { padding: SPACING.md, gap: SPACING.md, paddingBottom: SPACING.xl * 2 },
 
   statRow: { flexDirection: 'row', gap: SPACING.sm },

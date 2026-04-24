@@ -76,12 +76,12 @@ export default function Profile() {
           <TouchableOpacity
             testID="profile-staff-dashboard-btn"
             style={styles.actionCard}
-            onPress={() => router.push('/staff')}
+            onPress={() => router.replace(user.role === 'admin' ? '/admin' : '/staff')}
           >
             <Ionicons name="grid-outline" size={24} color={COLORS.primary} />
             <View style={{ flex: 1 }}>
-              <Text style={styles.actionTitle}>Staff Dashboard</Text>
-              <Text style={styles.actionSub}>Manage your live queue</Text>
+              <Text style={styles.actionTitle}>{user.role === 'admin' ? 'Admin Console' : 'Staff Dashboard'}</Text>
+              <Text style={styles.actionSub}>{user.role === 'admin' ? 'Manage all services' : 'Manage your live queue'}</Text>
             </View>
             <Ionicons name="chevron-forward" size={20} color={COLORS.textMuted} />
           </TouchableOpacity>
@@ -117,7 +117,7 @@ export default function Profile() {
           <TouchableOpacity
             testID="profile-admin-btn"
             style={styles.actionCard}
-            onPress={() => router.push('/staff')}
+            onPress={() => router.replace('/admin')}
           >
             <Ionicons name="shield-checkmark-outline" size={24} color={COLORS.primary} />
             <View style={{ flex: 1 }}>

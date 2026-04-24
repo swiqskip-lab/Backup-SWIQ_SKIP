@@ -287,18 +287,44 @@ export default function ServiceDetail() {
                       <View style={styles.slotsGrid}>
                         {list.map((s: any) => {
                           const active = selectedSlot === s.time;
+                          const booked = !s.available;
                           return (
                             <TouchableOpacity
                               key={s.time}
                               testID={`slot-${s.time}`}
-                              disabled={!s.available}
+                              disabled={booked}
                               onPress={() => setSelectedSlot(s.time)}
-                              style={[styles.slotCell, active && styles.slotCellActive, !s.available && styles.slotCellDisabled]}
+                              style={[
+                                styles.slotCell,
+                                !booked && !active && styles.slotCellAvailable,
+                                active && styles.slotCellActive,
+                                booked && styles.slotCellBooked,
+                              ]}
+                              activeOpacity={0.7}
                             >
-                              <Text style={[styles.slotTime, active && { color: '#fff' }, !s.available && { color: COLORS.textMuted }]}>
+                              <View style={styles.slotTopRow}>
+                                <View style={[
+                                  styles.slotDot,
+                                  active ? { backgroundColor: '#fff' }
+                                    : booked ? { backgroundColor: COLORS.statusDelayed }
+                                    : { backgroundColor: COLORS.statusRunning },
+                                ]} />
+                                <Text style={[
+                                  styles.slotStatusTag,
+                                  active ? { color: '#fff' }
+                                    : booked ? { color: COLORS.statusDelayed }
+                                    : { color: COLORS.statusRunning },
+                                ]}>
+                                  {active ? 'SELECTED' : booked ? 'BOOKED' : 'OPEN'}
+                                </Text>
+                              </View>
+                              <Text style={[
+                                styles.slotTime,
+                                active && { color: '#fff' },
+                                booked && styles.slotTimeBooked,
+                              ]}>
                                 {to12h(s.time)}
                               </Text>
-                              {!s.available ? <Text style={styles.slotBooked}>Booked</Text> : null}
                             </TouchableOpacity>
                           );
                         })}
@@ -543,17 +569,31 @@ const styles = StyleSheet.create({
   dateDow: { fontSize: 10, letterSpacing: 1, color: COLORS.textMuted, fontWeight: '600' },
   dateNum: { fontSize: 20, fontWeight: '700', color: COLORS.primary, marginTop: 2 },
   dateMon: { fontSize: 10, color: COLORS.textMuted, marginTop: 2 },
-  slotsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: SPACING.sm },
-  shiftHeading: { fontSize: 11, fontWeight: '800', color: COLORS.accent, letterSpacing: 2, marginTop: SPACING.sm, marginBottom: 4 },
+  slotsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: SPACING.sm },
+  shiftHeading: { fontSize: 11, fontWeight: '800', color: COLORS.accent, letterSpacing: 2, marginTop: SPACING.sm, marginBottom: 6 },
   slotCell: {
-    paddingHorizontal: 12, paddingVertical: 8,
-    borderRadius: RADIUS.pill, borderWidth: 1, borderColor: COLORS.border,
-    backgroundColor: COLORS.surface, alignItems: 'center',
+    minWidth: 96, paddingHorizontal: 14, paddingVertical: 10,
+    borderRadius: 14, borderWidth: 1.5, borderColor: COLORS.border,
+    backgroundColor: COLORS.surface, gap: 4,
   },
-  slotCellActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
-  slotCellDisabled: { backgroundColor: COLORS.surfaceMuted },
-  slotTime: { fontSize: 13, color: COLORS.textMain, fontWeight: '500' },
-  slotBooked: { fontSize: 9, color: COLORS.textMuted, marginTop: 2 },
+  slotCellAvailable: {
+    borderColor: COLORS.statusRunning + '55',
+    backgroundColor: COLORS.statusRunningBg,
+  },
+  slotCellActive: {
+    backgroundColor: COLORS.statusRunning,
+    borderColor: COLORS.statusRunning,
+  },
+  slotCellBooked: {
+    backgroundColor: COLORS.statusDelayedBg,
+    borderColor: COLORS.statusDelayed + '44',
+    opacity: 0.85,
+  },
+  slotTopRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  slotDot: { width: 7, height: 7, borderRadius: 4 },
+  slotStatusTag: { fontSize: 9, fontWeight: '800', letterSpacing: 1.2 },
+  slotTime: { fontSize: 15, color: COLORS.primary, fontWeight: '800', letterSpacing: -0.2 },
+  slotTimeBooked: { color: COLORS.statusDelayed, textDecorationLine: 'line-through', fontWeight: '700' },
   slotEmpty: { color: COLORS.textMuted, fontSize: 13, marginTop: SPACING.md, textAlign: 'center' },
   barcode: { display: 'none', width: 0, height: 0 },
   actionRow: { flexDirection: 'row', gap: 8, marginTop: SPACING.sm, flexWrap: 'wrap' },

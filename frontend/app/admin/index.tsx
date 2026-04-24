@@ -103,7 +103,46 @@ export default function AdminDashboard() {
           )) : <Text style={styles.empty}>No appointments yet.</Text>}
         </View>
 
-        {/* Shortcuts removed — all admin destinations live in the Menu tab now */}
+        {/* Dashboard quick-actions (icon grid) */}
+        <Text style={styles.sectionLabel}>QUICK ACTIONS</Text>
+        <View style={styles.quickRow}>
+          <TouchableOpacity style={styles.quick} onPress={() => router.push('/admin/clients')} testID="quick-clients">
+            <View style={[styles.quickIconBox, { backgroundColor: COLORS.accent + '1A' }]}>
+              <Ionicons name="briefcase" size={22} color={COLORS.accent} />
+            </View>
+            <Text style={styles.quickText}>Clients</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.quick} onPress={() => router.push('/admin/customers')} testID="quick-customers">
+            <View style={[styles.quickIconBox, { backgroundColor: COLORS.accent + '1A' }]}>
+              <Ionicons name="people" size={22} color={COLORS.accent} />
+            </View>
+            <Text style={styles.quickText}>Customers</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.quick} onPress={() => router.push('/admin/categories')} testID="quick-categories">
+            <View style={[styles.quickIconBox, { backgroundColor: COLORS.accent + '1A' }]}>
+              <Ionicons name="grid" size={22} color={COLORS.accent} />
+            </View>
+            <Text style={styles.quickText}>Categories</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.quick} onPress={() => router.push('/admin/stats/appointments')} testID="quick-appts">
+            <View style={[styles.quickIconBox, { backgroundColor: COLORS.primary + '1A' }]}>
+              <Ionicons name="calendar" size={22} color={COLORS.primary} />
+            </View>
+            <Text style={styles.quickText}>Appointments</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.quick} onPress={() => router.push('/admin/subscription')} testID="quick-subscription">
+            <View style={[styles.quickIconBox, { backgroundColor: COLORS.primary + '1A' }]}>
+              <Ionicons name="card" size={22} color={COLORS.primary} />
+            </View>
+            <Text style={styles.quickText}>Subscriptions</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.quick} onPress={() => router.push('/admin/tools')} testID="quick-tools">
+            <View style={[styles.quickIconBox, { backgroundColor: COLORS.primary + '1A' }]}>
+              <Ionicons name="construct" size={22} color={COLORS.primary} />
+            </View>
+            <Text style={styles.quickText}>Broadcasts</Text>
+          </TouchableOpacity>
+        </View>
 
         <Text style={styles.overall}>Total appointments across system: <Text style={styles.overallBold}>{stats?.appointments.total ?? 0}</Text></Text>
       </ScrollView>
@@ -143,8 +182,20 @@ const styles = StyleSheet.create({
   rowSub: { fontSize: 11, color: COLORS.textMuted, marginTop: 2, textTransform: 'capitalize' },
   count: { fontSize: 18, color: COLORS.accent, fontWeight: '800' },
   empty: { fontSize: 13, color: COLORS.textMuted, fontStyle: 'italic', textAlign: 'center', paddingVertical: 12 },
+  sectionLabel: { fontSize: 11, letterSpacing: 1.8, color: COLORS.textMuted, fontWeight: '800', marginTop: 4 },
   quickRow: { flexDirection: 'row', gap: SPACING.sm, flexWrap: 'wrap' },
-  quick: { flex: 1, minWidth: '30%', padding: SPACING.md, borderRadius: RADIUS.card, backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border, alignItems: 'center', gap: 4 },
+  quick: {
+    width: '31%',
+    padding: SPACING.md,
+    borderRadius: RADIUS.card,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1, borderColor: COLORS.border,
+    alignItems: 'center', gap: 8,
+  },
+  quickIconBox: {
+    width: 44, height: 44, borderRadius: 14,
+    alignItems: 'center', justifyContent: 'center',
+  },
   quickText: { fontSize: 11, color: COLORS.primary, fontWeight: '700', textAlign: 'center' },
   overall: { fontSize: 12, color: COLORS.textMuted, textAlign: 'center', marginTop: 8 },
   overallBold: { color: COLORS.accent, fontWeight: '800' },

@@ -68,6 +68,10 @@ export default function AdminLayout() {
       <Tabs.Screen name="categories" options={hidden} />
       <Tabs.Screen name="subscription" options={hidden} />
       <Tabs.Screen name="tools" options={hidden} />
+      {/* Nested folder routes — hide their auto-registered tab entries */}
+      <Tabs.Screen name="client/[id]" options={hidden} />
+      <Tabs.Screen name="customer/[id]" options={hidden} />
+      <Tabs.Screen name="stats/[metric]" options={hidden} />
     </Tabs>
   );
 }

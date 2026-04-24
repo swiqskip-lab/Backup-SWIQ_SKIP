@@ -26,13 +26,35 @@ export default function Login() {
   const [error, setError] = useState<string | null>(null);
 
   const onSubmit = async () => {
+    const e = email.trim();
+    const p = password;
+    if (!e || !p) {
+      setError('Please enter your email and password to continue.');
+      return;
+    }
+    // Simple email sanity check
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) {
+      setError('That email address doesn\u2019t look valid.');
+      return;
+    }
+    if (p.length < 4) {
+      setError('Your password must be at least 4 characters long.');
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
-      await login(email.trim(), password);
+      await login(e, p);
       router.replace('/(tabs)');
-    } catch (e: any) {
-      setError(e.message || 'Login failed');
+    } catch (ex: any) {
+      const msg = (ex?.message || '').toLowerCase();
+      if (msg.includes('invalid') || msg.includes('unauthor') || msg.includes('401')) {
+        setError('Email or password is incorrect. Please try again.');
+      } else if (msg.includes('network') || msg.includes('failed to fetch')) {
+        setError('Can\u2019t reach the server. Please check your internet and retry.');
+      } else {
+        setError(ex?.message || 'Sign-in failed. Please try again.');
+      }
     } finally {
       setLoading(false);
     }

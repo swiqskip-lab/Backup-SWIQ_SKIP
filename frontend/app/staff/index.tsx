@@ -748,30 +748,48 @@ export default function StaffDashboard() {
                   <View style={styles.legendItem}><View style={[styles.legendDot, { backgroundColor: COLORS.primary }]} /><Text style={styles.legendText}>Selected</Text></View>
                   <View style={styles.legendItem}><View style={[styles.legendDot, { backgroundColor: COLORS.statusDelayedBg, borderWidth: 1, borderColor: COLORS.statusDelayed }]} /><Text style={styles.legendText}>Booked</Text></View>
                 </View>
-                <ScrollView style={{ maxHeight: 200 }}>
+                <ScrollView style={{ maxHeight: 240 }}>
                   <View style={styles.slotGridLarge}>
                     {walkInSlots.map((s: any) => {
                       const active = walkInTime === s.time;
+                      const booked = !s.available;
                       return (
                         <TouchableOpacity
                           key={s.time}
                           testID={`staff-walkin-slot-${s.time}`}
-                          disabled={!s.available}
+                          disabled={booked}
                           onPress={() => setWalkInTime(s.time)}
                           style={[
                             styles.slotLarge,
+                            !booked && !active && styles.slotLargeAvailable,
                             active && styles.slotLargeActive,
-                            !s.available && styles.slotLargeBooked,
+                            booked && styles.slotLargeBooked,
                           ]}
+                          activeOpacity={0.7}
                         >
+                          <View style={styles.slotTopRow}>
+                            <View style={[
+                              styles.slotDot,
+                              active ? { backgroundColor: '#fff' }
+                                : booked ? { backgroundColor: COLORS.statusDelayed }
+                                : { backgroundColor: COLORS.statusRunning },
+                            ]} />
+                            <Text style={[
+                              styles.slotStatusTag,
+                              active ? { color: '#fff' }
+                                : booked ? { color: COLORS.statusDelayed }
+                                : { color: COLORS.statusRunning },
+                            ]}>
+                              {active ? 'SELECTED' : booked ? 'BOOKED' : 'OPEN'}
+                            </Text>
+                          </View>
                           <Text style={[
                             styles.slotLargeTime,
                             active && { color: '#fff' },
-                            !s.available && { color: COLORS.statusDelayed },
+                            booked && { color: COLORS.statusDelayed, textDecorationLine: 'line-through' },
                           ]}>
                             {to12h(s.time)}
                           </Text>
-                          {!s.available ? <Text style={styles.slotLargeTag}>Booked</Text> : null}
                         </TouchableOpacity>
                       );
                     })}
@@ -866,32 +884,48 @@ export default function StaffDashboard() {
                           <View style={styles.legendItem}><View style={[styles.legendDot, { backgroundColor: COLORS.primary }]} /><Text style={styles.legendText}>Selected</Text></View>
                           <View style={styles.legendItem}><View style={[styles.legendDot, { backgroundColor: COLORS.statusDelayedBg, borderWidth: 1, borderColor: COLORS.statusDelayed }]} /><Text style={styles.legendText}>Booked</Text></View>
                         </View>
-                        <ScrollView style={{ maxHeight: 200 }}>
+                        <ScrollView style={{ maxHeight: 240 }}>
                           <View style={styles.slotGridLarge}>
                             {rescheduleSlots.map((s: any) => {
                               const active = rescheduleTime === s.time;
+                              const booked = !s.available;
                               return (
                                 <TouchableOpacity
                                   key={s.time}
                                   testID={`staff-resched-slot-${s.time}`}
-                                  disabled={!s.available}
+                                  disabled={booked}
                                   onPress={() => setRescheduleTime(s.time)}
                                   style={[
                                     styles.slotLarge,
+                                    !booked && !active && styles.slotLargeAvailable,
                                     active && styles.slotLargeActive,
-                                    !s.available && styles.slotLargeBooked,
+                                    booked && styles.slotLargeBooked,
                                   ]}
+                                  activeOpacity={0.7}
                                 >
+                                  <View style={styles.slotTopRow}>
+                                    <View style={[
+                                      styles.slotDot,
+                                      active ? { backgroundColor: '#fff' }
+                                        : booked ? { backgroundColor: COLORS.statusDelayed }
+                                        : { backgroundColor: COLORS.statusRunning },
+                                    ]} />
+                                    <Text style={[
+                                      styles.slotStatusTag,
+                                      active ? { color: '#fff' }
+                                        : booked ? { color: COLORS.statusDelayed }
+                                        : { color: COLORS.statusRunning },
+                                    ]}>
+                                      {active ? 'SELECTED' : booked ? 'BOOKED' : 'OPEN'}
+                                    </Text>
+                                  </View>
                                   <Text style={[
                                     styles.slotLargeTime,
                                     active && { color: '#fff' },
-                                    !s.available && { color: COLORS.statusDelayed },
+                                    booked && { color: COLORS.statusDelayed, textDecorationLine: 'line-through' },
                                   ]}>
                                     {to12h(s.time)}
                                   </Text>
-                                  {!s.available ? (
-                                    <Text style={styles.slotLargeTag}>Booked</Text>
-                                  ) : null}
                                 </TouchableOpacity>
                               );
                             })}
@@ -1163,15 +1197,29 @@ const styles = StyleSheet.create({
   dayDow: { fontSize: 9, letterSpacing: 1, color: COLORS.textMuted, fontWeight: '600' },
   dayNum: { fontSize: 20, fontWeight: '700', color: COLORS.primary, marginTop: 2 },
   dayMon: { fontSize: 9, letterSpacing: 1, color: COLORS.textMuted, fontWeight: '600', marginTop: 2 },
-  slotGridLarge: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: SPACING.sm },
+  slotGridLarge: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: SPACING.sm },
   slotLarge: {
-    minWidth: 92, paddingHorizontal: 12, paddingVertical: 12,
-    borderRadius: RADIUS.input, borderWidth: 1, borderColor: COLORS.border,
-    backgroundColor: COLORS.surface, alignItems: 'center', justifyContent: 'center',
+    minWidth: 104, paddingHorizontal: 14, paddingVertical: 10,
+    borderRadius: 14, borderWidth: 1.5, borderColor: COLORS.border,
+    backgroundColor: COLORS.surface, gap: 4,
   },
-  slotLargeActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
-  slotLargeBooked: { backgroundColor: COLORS.statusDelayedBg, borderColor: COLORS.statusDelayed },
-  slotLargeTime: { fontSize: 14, fontWeight: '700', color: COLORS.primary, letterSpacing: 0.3 },
+  slotLargeAvailable: {
+    borderColor: COLORS.statusRunning + '55',
+    backgroundColor: COLORS.statusRunningBg,
+  },
+  slotLargeActive: {
+    backgroundColor: COLORS.statusRunning,
+    borderColor: COLORS.statusRunning,
+  },
+  slotLargeBooked: {
+    backgroundColor: COLORS.statusDelayedBg,
+    borderColor: COLORS.statusDelayed + '44',
+    opacity: 0.85,
+  },
+  slotTopRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  slotDot: { width: 7, height: 7, borderRadius: 4 },
+  slotStatusTag: { fontSize: 9, fontWeight: '800', letterSpacing: 1.2 },
+  slotLargeTime: { fontSize: 15, fontWeight: '800', color: COLORS.primary, letterSpacing: -0.2 },
   slotLargeTag: { fontSize: 9, color: COLORS.statusDelayed, marginTop: 2, fontWeight: '700', letterSpacing: 0.5 },
   legendRow: { flexDirection: 'row', gap: SPACING.md, marginTop: SPACING.sm, flexWrap: 'wrap' },
   legendItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },

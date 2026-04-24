@@ -40,12 +40,31 @@ async function apiRequest(path: string, options: RequestInit = {}, token?: strin
   const res = await fetch(`${BACKEND}/api${path}`, { ...options, headers });
   if (!res.ok) {
     const text = await res.text();
-    let msg = text;
+    let msg: string = text;
     try {
       const j = JSON.parse(text);
-      msg = j.detail || JSON.stringify(j);
-    } catch {}
-    throw new Error(msg || `Request failed: ${res.status}`);
+      const d = j.detail;
+      if (typeof d === 'string') {
+        msg = d;
+      } else if (Array.isArray(d)) {
+        // FastAPI 422 validation → [{ type, loc: ['body','field'], msg, ... }]
+        msg = d.map((err: any) => {
+          const field = Array.isArray(err?.loc) ? err.loc[err.loc.length - 1] : '';
+          const fieldPretty = field ? `${String(field).replace(/_/g, ' ')}: ` : '';
+          return `${fieldPretty}${err?.msg || 'invalid'}`;
+        }).join(' · ');
+      } else if (d && typeof d === 'object') {
+        msg = d.msg || d.message || JSON.stringify(d);
+      } else if (j.message) {
+        msg = j.message;
+      }
+      // Friendly common-case rewrites
+      if (res.status === 401) msg = msg || 'Invalid email or password';
+      if (res.status === 403 && !msg) msg = 'You are not allowed to do this.';
+    } catch {
+      // non-JSON response body; keep raw text
+    }
+    throw new Error(msg || `Request failed (${res.status})`);
   }
   return res.json();
 }

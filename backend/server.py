@@ -41,9 +41,9 @@ class User(BaseModel):
     service_id: Optional[str] = None  # for staff: which service they manage
     # Permission tier inside a client: 'owner' (can edit profile / shifts) or 'assistant' (dashboard only)
     staff_role: str = "owner"
-    phone: str = ""
-    address: str = ""
-    photo: str = ""  # base64 data URL or URL
+    phone: Optional[str] = ""
+    address: Optional[str] = ""
+    photo: Optional[str] = ""  # base64 data URL or URL
     created_at: datetime
 
 class RegisterIn(BaseModel):
@@ -459,6 +459,22 @@ async def login(body: LoginIn):
         raise HTTPException(401, "Invalid credentials")
     token = create_token(doc["user_id"])
     user_clean = {k: v for k, v in doc.items() if k not in ("password", "_id")}
+    # Log activity for staff (so doctor can audit)
+    if doc.get("role") == "staff":
+        try:
+            await db.activity_log.insert_one({
+                "activity_id": f"act_{uuid.uuid4().hex[:10]}",
+                "user_id": doc["user_id"],
+                "user_name": doc.get("name", ""),
+                "user_email": doc.get("email", ""),
+                "service_id": doc.get("service_id"),
+                "staff_role": doc.get("staff_role", "owner"),
+                "event_type": "login",
+                "detail": "Signed in",
+                "created_at": datetime.now(timezone.utc),
+            })
+        except Exception:
+            pass
     return TokenOut(access_token=token, user=User(**user_clean))
 
 @api_router.get("/auth/me", response_model=User)
@@ -467,6 +483,9 @@ async def me(user: User = Depends(get_current_user)):
 
 @api_router.put("/auth/me", response_model=User)
 async def update_me(body: ProfileUpdateIn, user: User = Depends(get_current_user)):
+    # Assistants (staff with staff_role='assistant') are view-only — no profile edits
+    if user.role == "staff" and (user.staff_role or "owner") == "assistant":
+        raise HTTPException(403, "Assistant accounts are view-only. Ask the doctor to update your profile.")
     update = {k: v for k, v in body.dict().items() if v is not None}
     if update:
         await db.users.update_one({"user_id": user.user_id}, {"$set": update})
@@ -2017,6 +2036,24 @@ async def delete_assistant(user_id: str, user: User = Depends(require_owner_only
         raise HTTPException(403, "Can only delete your own assistants")
     await db.users.delete_one({"user_id": user_id})
     return {"ok": True}
+
+@api_router.get("/staff/activity")
+async def staff_activity(limit: int = 100, user: User = Depends(require_owner_only)):
+    """Doctor audits assistant activity (logins, operations). Returns recent events."""
+    if user.role == "admin" or not user.service_id:
+        return {"events": [], "assistants": []}
+    assistants = await db.users.find(
+        {"role": "staff", "staff_role": "assistant", "service_id": user.service_id},
+        {"_id": 0, "user_id": 1, "name": 1, "email": 1},
+    ).to_list(100)
+    assistant_ids = [a["user_id"] for a in assistants]
+    if not assistant_ids:
+        return {"events": [], "assistants": assistants}
+    events = await db.activity_log.find(
+        {"user_id": {"$in": assistant_ids}, "service_id": user.service_id},
+        {"_id": 0},
+    ).sort("created_at", -1).limit(int(limit)).to_list(int(limit))
+    return {"events": events, "assistants": assistants}
 
 @api_router.get("/categories/top")
 async def top_per_category(user: User = Depends(get_current_user)):

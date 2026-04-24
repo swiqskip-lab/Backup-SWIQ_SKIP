@@ -201,6 +201,7 @@ export default function MyQueue() {
                     <View style={[styles.statusDot, { backgroundColor: st.fg }]} />
                     <Text style={[styles.statusText, { color: st.fg }]}>{st.label}</Text>
                   </View>
+                  <Ionicons name="chevron-forward" size={16} color={COLORS.textMuted} style={{ marginLeft: 4 }} />
                 </View>
 
                 {isLive ? (
@@ -234,11 +235,6 @@ export default function MyQueue() {
                     Rescheduled from {a.rescheduled_from}
                   </Text>
                 ) : null}
-
-                <View style={styles.tapHintRow}>
-                  <Ionicons name="open-outline" size={11} color={COLORS.textMuted} />
-                  <Text style={styles.tapHint}>Tap card to view service · book again or see details</Text>
-                </View>
               </TouchableOpacity>
 
               <View style={styles.actionRow}>

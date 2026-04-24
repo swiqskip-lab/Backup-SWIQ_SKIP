@@ -49,18 +49,28 @@ export default function Profile() {
           <Text style={styles.roleText}>{user.role.toUpperCase()}</Text>
         </View>
 
-        <TouchableOpacity
-          testID="profile-edit-btn"
-          style={styles.actionCard}
-          onPress={() => router.push('/edit-profile')}
-        >
-          <Ionicons name="person-circle-outline" size={24} color={COLORS.primary} />
-          <View style={{ flex: 1 }}>
-            <Text style={styles.actionTitle}>Edit profile</Text>
-            <Text style={styles.actionSub}>Name, phone, address, photo</Text>
+        {!(user.role === 'staff' && (user as any).staff_role === 'assistant') ? (
+          <TouchableOpacity
+            testID="profile-edit-btn"
+            style={styles.actionCard}
+            onPress={() => router.push('/edit-profile')}
+          >
+            <Ionicons name="person-circle-outline" size={24} color={COLORS.primary} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.actionTitle}>Edit profile</Text>
+              <Text style={styles.actionSub}>Name, phone, address, photo</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={20} color={COLORS.textMuted} />
+          </TouchableOpacity>
+        ) : (
+          <View style={[styles.actionCard, { backgroundColor: '#FFF3D6', borderColor: '#F0D088', borderWidth: 1 }]}>
+            <Ionicons name="lock-closed-outline" size={22} color="#8B6B00" />
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.actionTitle, { color: '#8B6B00' }]}>View-only account</Text>
+              <Text style={[styles.actionSub, { color: '#8B6B00' }]}>Ask the doctor to update your profile</Text>
+            </View>
           </View>
-          <Ionicons name="chevron-forward" size={20} color={COLORS.textMuted} />
-        </TouchableOpacity>
+        )}
 
         {(user.role === 'staff' || user.role === 'admin') && (
           <TouchableOpacity

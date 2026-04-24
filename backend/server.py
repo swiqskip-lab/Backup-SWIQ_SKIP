@@ -439,6 +439,7 @@ async def update_me(body: ProfileUpdateIn, user: User = Depends(get_current_user
 # ============ PASSWORD RESET ============
 import secrets
 import re
+import httpx
 
 class ForgotPasswordIn(BaseModel):
     email: EmailStr
@@ -530,6 +531,74 @@ async def reset_password(body: ResetPasswordIn):
         f"Your password was just changed. If this wasn't you, please contact support immediately.\n\n— SWIQ",
     )
     return TokenOut(access_token=token, user=User(**user_clean))
+
+
+# ============ GOOGLE SOCIAL LOGIN (via Emergent OAuth) ============
+class GoogleSessionIn(BaseModel):
+    session_id: str
+
+
+@api_router.post("/auth/google/session", response_model=TokenOut)
+async def google_session(body: GoogleSessionIn):
+    """Exchange an Emergent OAuth session_id for our own JWT.
+    Flow: frontend redirects user to https://auth.emergentagent.com/?redirect=<url>.
+    Emergent redirects back to <url>#session_id=..., frontend posts it here.
+    We call Emergent's session-data endpoint to read the verified Google profile,
+    find/create a user, then issue our existing JWT so the frontend's loginWithToken() works.
+    """
+    sid = (body.session_id or "").strip()
+    if not sid:
+        raise HTTPException(400, "Missing session_id")
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.get(
+                "https://demobackend.emergentagent.com/auth/v1/env/oauth/session-data",
+                headers={"X-Session-ID": sid},
+            )
+        if resp.status_code != 200:
+            raise HTTPException(401, "Google session could not be verified. Please try again.")
+        data = resp.json() or {}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.warning(f"google oauth err: {e}")
+        raise HTTPException(502, "Could not reach the Google authentication server.")
+
+    email = (data.get("email") or "").lower().strip()
+    name = data.get("name") or (email.split("@")[0] if email else "User")
+    picture = data.get("picture") or ""
+    if not email:
+        raise HTTPException(400, "Google did not return an email address for this account.")
+
+    existing = await db.users.find_one({"email": email})
+    if existing:
+        updates: Dict = {}
+        if name and not existing.get("name"):
+            updates["name"] = name
+        if picture and not existing.get("photo"):
+            updates["photo"] = picture
+        if updates:
+            await db.users.update_one({"user_id": existing["user_id"]}, {"$set": updates})
+        user_doc = await db.users.find_one({"user_id": existing["user_id"]}, {"_id": 0, "password": 0})
+    else:
+        user_id = f"user_{uuid.uuid4().hex[:12]}"
+        await db.users.insert_one({
+            "user_id": user_id,
+            "email": email,
+            "name": name,
+            "role": "customer",
+            "staff_role": "owner",
+            "phone": "",
+            "address": "",
+            "photo": picture,
+            "password": hash_password(secrets.token_urlsafe(24)),
+            "auth_provider": "google",
+            "created_at": datetime.now(timezone.utc),
+        })
+        user_doc = await db.users.find_one({"user_id": user_id}, {"_id": 0, "password": 0})
+
+    tok = create_token(user_doc["user_id"])
+    return TokenOut(access_token=tok, user=User(**user_doc))
 
 
 # ============ SERVICE ROUTES ============

@@ -756,6 +756,61 @@ metadata:
           FINAL STATE: demo@queuelive.com password is back to "demo123" (login confirmed).
           No backend code was modified by the testing agent.
 
+  - task: "Google social login (auth/google/session)"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: |
+          POST /api/auth/google/session regression-tested end-to-end via
+          /app/backend_test.py against the public preview URL (2026-04-24).
+          12/12 assertions PASS. No backend code modified.
+
+            T1 Missing / empty session_id:
+               POST /auth/google/session {"session_id":""} -> 400
+               with detail "Missing session_id". ✅
+
+            T2 Invalid / made-up session_id (forwarded to Emergent):
+               POST /auth/google/session {"session_id":"definitely-not-a-real-id-test123"}
+               -> 401 with detail "Google session could not be verified. Please try again."
+               Confirmed: server.py lines 553-559 call
+               https://demobackend.emergentagent.com/auth/v1/env/oauth/session-data
+               with X-Session-ID header, and when Emergent returns non-200 the endpoint
+               correctly translates that into HTTPException(401, ...) with the exact
+               spec'd message. ✅
+
+            T3 Malformed body (no session_id key):
+               POST /auth/google/session {} -> 422 FastAPI validation error.
+               Response body detail is a list with one entry:
+                 {type:"missing", loc:["body","session_id"], msg:"Field required",...}
+               — confirms Pydantic requires the field. ✅
+
+            T4 Regression (nothing else broken):
+               T4a POST /auth/login demo@queuelive.com/demo123 -> 200 ✅
+               T4b POST /auth/login admin@queuelive.com/admin123 -> 200 ✅
+               T4c POST /auth/forgot-password {"email":"demo@queuelive.com"} -> 200
+                   with {ok:true, message:"If an account exists for that email,
+                   a reset code has been sent."} ✅
+               T4d GET /api/admin/stats (admin token) -> 200 with keys
+                   [users, services, appointments, top_clients] ✅
+
+          Implementation summary (read-only review):
+            - class GoogleSessionIn(BaseModel): session_id: str    (required)
+            - Empty/whitespace session_id -> HTTPException(400,"Missing session_id")
+            - httpx.AsyncClient GETs session-data from Emergent with X-Session-ID
+            - Non-200 from Emergent -> HTTPException(401, "Google session could not be verified. Please try again.")
+            - Network error -> HTTPException(502, "Could not reach the Google authentication server.")
+            - On success: existing user updated (name/photo backfill) or new customer
+              created with role="customer", staff_role="owner", auth_provider="google",
+              random bcrypt password (so classic login is effectively disabled).
+              Issues our own JWT via create_token() — TokenOut shape unchanged, so
+              frontend loginWithToken() works without changes.
+
 metadata:
   created_by: "main_agent"
   version: "1.0"

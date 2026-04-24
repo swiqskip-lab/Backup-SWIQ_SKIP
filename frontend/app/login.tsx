@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -13,17 +13,72 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, Link } from 'expo-router';
-import { useAuth } from '../auth';
+import { useAuth, BACKEND } from '../auth';
 import { COLORS, SPACING, RADIUS } from '../theme';
 import SwiqLogo from '../components/SwiqLogo';
 
 export default function Login() {
-  const { login } = useAuth();
+  const { login, loginWithToken } = useAuth() as any;
   const router = useRouter();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // ========= GOOGLE OAUTH CALLBACK HANDLER =========
+  // After Emergent OAuth, the user lands back at /login#session_id=<sid>.
+  // Detect the fragment, exchange for our JWT, and sign in.
+  // REMINDER: DO NOT HARDCODE THE URL, OR ADD ANY FALLBACKS OR REDIRECT URLS, THIS BREAKS THE AUTH
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    // @ts-ignore - web only
+    const hash: string = (typeof window !== 'undefined' && window.location?.hash) || '';
+    const m = hash.match(/session_id=([^&]+)/);
+    if (!m) return;
+    const sid = decodeURIComponent(m[1]);
+    // Clean the fragment so a refresh doesn't re-trigger
+    try {
+      // @ts-ignore
+      window.history.replaceState({}, document.title, window.location.pathname + window.location.search);
+    } catch {}
+    (async () => {
+      setGoogleLoading(true);
+      setError(null);
+      try {
+        const res = await fetch(`${BACKEND}/api/auth/google/session`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: sid }),
+        });
+        const j = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(j?.detail || 'Google sign-in failed.');
+        if (j?.access_token && typeof loginWithToken === 'function') {
+          await loginWithToken(j.access_token, j.user);
+          router.replace('/(tabs)');
+        } else {
+          throw new Error('Google sign-in returned an empty response.');
+        }
+      } catch (ex: any) {
+        setError(ex?.message || 'Google sign-in failed.');
+      } finally {
+        setGoogleLoading(false);
+      }
+    })();
+  }, []);
+
+  const onGoogle = () => {
+    if (Platform.OS !== 'web') {
+      setError('Google sign-in is available on the web for now. Please use email on the mobile app.');
+      return;
+    }
+    setError(null);
+    // REMINDER: DO NOT HARDCODE THE URL, OR ADD ANY FALLBACKS OR REDIRECT URLS, THIS BREAKS THE AUTH
+    // @ts-ignore
+    const redirect = `${window.location.origin}/login`;
+    // @ts-ignore
+    window.location.href = `https://auth.emergentagent.com/?redirect=${encodeURIComponent(redirect)}`;
+  };
 
   const onSubmit = async () => {
     const e = email.trim();
@@ -105,9 +160,35 @@ export default function Login() {
               testID="login-submit-button"
               style={[styles.primaryBtn, loading && { opacity: 0.7 }]}
               onPress={onSubmit}
-              disabled={loading}
+              disabled={loading || googleLoading}
             >
               {loading ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryBtnText}>Sign in</Text>}
+            </TouchableOpacity>
+
+            {/* Divider */}
+            <View style={styles.dividerRow}>
+              <View style={styles.dividerLine} />
+              <Text style={styles.dividerText}>OR</Text>
+              <View style={styles.dividerLine} />
+            </View>
+
+            <TouchableOpacity
+              testID="login-google-btn"
+              onPress={onGoogle}
+              disabled={loading || googleLoading}
+              style={[styles.googleBtn, (loading || googleLoading) && { opacity: 0.7 }]}
+              activeOpacity={0.75}
+            >
+              {googleLoading ? (
+                <ActivityIndicator color={COLORS.primary} />
+              ) : (
+                <>
+                  <View style={styles.googleIcon}>
+                    <Text style={styles.googleG}>G</Text>
+                  </View>
+                  <Text style={styles.googleText}>Continue with Google</Text>
+                </>
+              )}
             </TouchableOpacity>
 
             <Link href="/forgot-password" asChild>
@@ -182,4 +263,19 @@ const styles = StyleSheet.create({
   demoText: { fontSize: 12, color: COLORS.textMuted },
   forgotBtn: { alignItems: 'center', marginTop: 4, paddingVertical: 6 },
   forgotText: { fontSize: 13, color: COLORS.accent, fontWeight: '700' },
+  dividerRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginVertical: 6 },
+  dividerLine: { flex: 1, height: 1, backgroundColor: COLORS.border },
+  dividerText: { fontSize: 11, color: COLORS.textMuted, fontWeight: '700', letterSpacing: 1.2 },
+  googleBtn: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
+    gap: 10, paddingVertical: 13, borderRadius: RADIUS.input,
+    backgroundColor: COLORS.surface, borderWidth: 1.5, borderColor: COLORS.border,
+  },
+  googleIcon: {
+    width: 22, height: 22, borderRadius: 11,
+    backgroundColor: '#fff', borderWidth: 1, borderColor: '#E5E5E5',
+    alignItems: 'center', justifyContent: 'center',
+  },
+  googleG: { color: '#4285F4', fontWeight: '900', fontSize: 14, fontFamily: Platform.select({ ios: 'System', default: undefined }) },
+  googleText: { color: COLORS.primary, fontSize: 15, fontWeight: '700' },
 });

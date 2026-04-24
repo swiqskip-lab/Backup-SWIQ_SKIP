@@ -206,6 +206,10 @@ export default function ServiceDetail() {
 
           <Text style={styles.desc}>{service.description}</Text>
 
+          <View style={styles.liveStatusHeader}>
+            <Animated.View style={[styles.liveStatusDot, { opacity: blink }]} />
+            <Text style={styles.liveStatusTitle}>LIVE STATUS</Text>
+          </View>
           <View style={styles.statRow}>
             <View style={styles.statCard}>
               <Text style={styles.statLabel}>IN QUEUE</Text>

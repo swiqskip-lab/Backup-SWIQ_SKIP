@@ -344,7 +344,7 @@ export default function StaffDashboard() {
           <TouchableOpacity testID="staff-menu-btn" onPress={() => setMenuOpen(true)}>
             <Ionicons name="menu" size={24} color={COLORS.primary} />
           </TouchableOpacity>
-          <Text style={styles.title}>Staff Dashboard</Text>
+          <Text style={styles.title}>Client Dashboard</Text>
           <NotificationBell />
         </View>
 

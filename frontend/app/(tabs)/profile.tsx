@@ -80,7 +80,7 @@ export default function Profile() {
           >
             <Ionicons name="grid-outline" size={24} color={COLORS.primary} />
             <View style={{ flex: 1 }}>
-              <Text style={styles.actionTitle}>{user.role === 'admin' ? 'Admin Console' : 'Staff Dashboard'}</Text>
+              <Text style={styles.actionTitle}>{user.role === 'admin' ? 'Admin Console' : 'Client Dashboard'}</Text>
               <Text style={styles.actionSub}>{user.role === 'admin' ? 'Manage all services' : 'Manage your live queue'}</Text>
             </View>
             <Ionicons name="chevron-forward" size={20} color={COLORS.textMuted} />

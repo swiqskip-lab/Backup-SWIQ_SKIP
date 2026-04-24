@@ -47,9 +47,22 @@ export default function MyQueue() {
   const [live, setLive] = useState<LiveState>({});
   const [loading, setLoading] = useState(true);
   const pulse = useRef(new Animated.Value(1)).current;
+  const blink = useRef(new Animated.Value(1)).current;
   const wsRefs = useRef<Record<string, WebSocket>>({});
   const [cancelFor, setCancelFor] = useState<Appt | null>(null);
   const [cancelReason, setCancelReason] = useState('');
+
+  // Continuous blink loop for the LIVE STATUS green dot
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(blink, { toValue: 0.25, duration: 600, useNativeDriver: true }),
+        Animated.timing(blink, { toValue: 1, duration: 600, useNativeDriver: true }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [blink]);
 
   const load = useCallback(async () => {
     try {
@@ -232,7 +245,7 @@ export default function MyQueue() {
 
                 {/* Universal 3-metric tile row · IN QUEUE · WAITING TIME · AVG */}
                 <View style={styles.liveStatusHeader}>
-                  {isLive ? <View style={styles.liveDot} /> : null}
+                  <Animated.View style={[styles.liveDot, { opacity: blink }]} />
                   <Text style={styles.liveStatusTitle}>LIVE STATUS</Text>
                 </View>
                 <View style={styles.metricsRow}>
@@ -353,12 +366,13 @@ const styles = StyleSheet.create({
     marginTop: SPACING.md, marginBottom: 2,
   },
   liveDot: {
-    width: 7, height: 7, borderRadius: 4,
+    width: 9, height: 9, borderRadius: 5,
     backgroundColor: COLORS.statusRunning,
+    shadowColor: COLORS.statusRunning, shadowOpacity: 0.6, shadowRadius: 4,
   },
   liveStatusTitle: {
-    fontSize: 11, fontWeight: '800', letterSpacing: 1.8,
-    color: COLORS.primary,
+    fontSize: 12, fontWeight: '900', letterSpacing: 1.8,
+    color: COLORS.statusRunning,
   },
   metricsRow: {
     flexDirection: 'row', gap: SPACING.sm, marginTop: 4,

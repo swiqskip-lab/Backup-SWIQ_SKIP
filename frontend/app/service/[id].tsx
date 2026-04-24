@@ -37,6 +37,19 @@ export default function ServiceDetail() {
   const [selectedSlot, setSelectedSlot] = useState<string | null>(null);
   const [bookedSuccess, setBookedSuccess] = useState<string | null>(null);
   const successScale = useRef(new Animated.Value(0)).current;
+  const blink = useRef(new Animated.Value(1)).current;
+
+  // Blinking LIVE STATUS indicator
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(blink, { toValue: 0.25, duration: 600, useNativeDriver: true }),
+        Animated.timing(blink, { toValue: 1, duration: 600, useNativeDriver: true }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [blink]);
 
   const next30Days = React.useMemo(() => {
     const arr: Date[] = [];
@@ -439,9 +452,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row', alignItems: 'center', gap: 6,
     marginTop: SPACING.md, marginBottom: 2,
   },
-  liveStatusDot: { width: 7, height: 7, borderRadius: 4 },
+  liveStatusDot: {
+    width: 9, height: 9, borderRadius: 5,
+    backgroundColor: COLORS.statusRunning,
+    shadowColor: COLORS.statusRunning, shadowOpacity: 0.6, shadowRadius: 4,
+  },
   liveStatusTitle: {
-    fontSize: 11, fontWeight: '800', letterSpacing: 1.8, color: COLORS.primary,
+    fontSize: 12, fontWeight: '900', letterSpacing: 1.8, color: COLORS.statusRunning,
   },
   statCard: {
     flex: 1, padding: SPACING.md,

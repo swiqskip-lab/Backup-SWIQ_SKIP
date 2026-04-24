@@ -15,7 +15,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth, apiRequest } from '../../auth';
-import { COLORS, SPACING, RADIUS } from '../../theme';
+import { COLORS, SPACING, RADIUS, getServiceStatusInfo } from '../../theme';
 import SwiqLogo from '../../components/SwiqLogo';
 import NotificationBell from '../../components/NotificationBell';
 
@@ -90,17 +90,6 @@ export default function Discover() {
 
   const filtered = cat === 'all' ? services : services.filter((s) => s.category === cat);
 
-  const statusBadge = (s: string) => {
-    const map: any = {
-      running: { bg: COLORS.statusRunningBg, fg: COLORS.statusRunning, label: 'Open' },
-      paused: { bg: COLORS.statusPausedBg, fg: COLORS.statusPaused, label: 'Paused' },
-      closed: { bg: COLORS.statusDelayedBg, fg: COLORS.statusDelayed, label: 'Offline' },
-      paused: { bg: COLORS.statusPausedBg, fg: COLORS.statusPaused, label: 'Paused' },
-      closed: { bg: COLORS.statusDelayedBg, fg: COLORS.statusDelayed, label: 'Closed' },
-    };
-    return map[s] || map.running;
-  };
-
   if (loading) {
     return (
       <SafeAreaView style={styles.safe}>
@@ -141,31 +130,38 @@ export default function Discover() {
             testID="discover-active-banner"
             onPress={() => router.push('/(tabs)/queue')}
             style={[styles.activeBanner, active.position === 1 && styles.activeBannerHero]}
+            activeOpacity={0.88}
           >
             <View style={{ flex: 1 }}>
-              {active.position === 1 ? (
-                <>
-                  <Text style={[styles.activeCaption, { color: '#FFE680' }]}>🎉 YOU'RE #1 · UP NEXT</Text>
-                  <Text style={[styles.activeTitle, { fontSize: 28 }]}>Token #{active.queue_number ?? '—'}</Text>
-                  <Text style={styles.activeSub}>
-                    {active.service_name} · ~{active.eta_minutes} min waiting time
-                  </Text>
-                </>
-              ) : active.position === 0 ? (
-                <>
-                  <Text style={styles.activeCaption}>IT'S YOUR TURN</Text>
-                  <Text style={styles.activeTitle}>Token #{active.queue_number ?? '—'}</Text>
-                  <Text style={styles.activeSub}>{active.service_name} · Please head in</Text>
-                </>
+              {active.position === 0 ? (
+                <Text style={[styles.activeCaption, { color: '#BFF0C9' }]}>IT&apos;S YOUR TURN · NOW</Text>
+              ) : active.position === 1 ? (
+                <Text style={[styles.activeCaption, { color: '#FFE680' }]}>🎉 YOU&apos;RE #1 · UP NEXT</Text>
               ) : (
-                <>
-                  <Text style={styles.activeCaption}>YOU ARE IN QUEUE · TOKEN #{active.queue_number ?? '—'}</Text>
-                  <Text style={styles.activeTitle}>Position #{active.position}</Text>
-                  <Text style={styles.activeSub}>
-                    {active.service_name} · ~{active.eta_minutes} min waiting time
-                  </Text>
-                </>
+                <Text style={styles.activeCaption}>YOU ARE IN QUEUE</Text>
               )}
+              <Text style={styles.activeService} numberOfLines={1}>{active.service_name}</Text>
+
+              <View style={styles.activeMetricsRow}>
+                <View style={styles.activeMetric}>
+                  <Text style={styles.activeMetricLabel}>TOKEN</Text>
+                  <Text style={styles.activeMetricValue}>#{active.queue_number ?? '—'}</Text>
+                </View>
+                <View style={styles.activeMetricDivider} />
+                <View style={styles.activeMetric}>
+                  <Text style={styles.activeMetricLabel}>IN QUEUE</Text>
+                  <Text style={styles.activeMetricValue}>
+                    {active.position === 0 ? 'NOW' : `#${active.position}`}
+                  </Text>
+                </View>
+                <View style={styles.activeMetricDivider} />
+                <View style={styles.activeMetric}>
+                  <Text style={styles.activeMetricLabel}>WAITING</Text>
+                  <Text style={styles.activeMetricValue}>
+                    {active.position === 0 ? '0m' : `~${active.eta_minutes}m`}
+                  </Text>
+                </View>
+              </View>
             </View>
             <Ionicons name="arrow-forward-circle" size={44} color={COLORS.surface} />
           </TouchableOpacity>
@@ -252,7 +248,7 @@ export default function Discover() {
 
         <View style={{ gap: SPACING.md }}>
           {filtered.map((s) => {
-            const b = statusBadge(s.status);
+            const b = getServiceStatusInfo(s.status);
             return (
               <TouchableOpacity
                 key={s.service_id}
@@ -334,9 +330,16 @@ const styles = StyleSheet.create({
     gap: SPACING.md,
   },
   activeBannerHero: { backgroundColor: '#B8860B' },
-  activeCaption: { color: '#B8C5CB', fontSize: 11, letterSpacing: 1.5, fontWeight: '600' },
-  activeTitle: { color: '#fff', fontSize: 26, fontWeight: '600', marginTop: 4 },
-  activeSub: { color: '#D5DCE0', fontSize: 13, marginTop: 2 },
+  activeCaption: { color: '#B8C5CB', fontSize: 11, letterSpacing: 1.5, fontWeight: '700' },
+  activeService: { color: '#fff', fontSize: 17, fontWeight: '600', marginTop: 6 },
+  activeMetricsRow: {
+    flexDirection: 'row', alignItems: 'center', marginTop: 12,
+    backgroundColor: 'rgba(255,255,255,0.08)', borderRadius: 14, paddingVertical: 8, paddingHorizontal: 4,
+  },
+  activeMetric: { flex: 1, alignItems: 'center', gap: 2, paddingVertical: 2 },
+  activeMetricLabel: { color: '#C9D7DE', fontSize: 9, letterSpacing: 1.2, fontWeight: '700' },
+  activeMetricValue: { color: '#fff', fontSize: 18, fontWeight: '800', letterSpacing: -0.5 },
+  activeMetricDivider: { width: 1, height: 28, backgroundColor: 'rgba(255,255,255,0.18)' },
   // Top #1-in-category cards
   topHead: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4, marginBottom: 6 },
   topHeadText: { fontSize: 11, letterSpacing: 1.5, fontWeight: '800', color: COLORS.accent },

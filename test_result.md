@@ -393,6 +393,83 @@ backend:
              200 returned with new scheduled_date/time applied, status=scheduled, and rescheduled_from="2026-04-23 09:00"
              referencing the original slot. Test cleaned up (cancelled) the created appointment; walk-ins left in DB
              on the future date since DELETE as staff requires a separate ownership path — acceptable for a future date.
+  - task: "Admin customer drill-down (/api/admin/customers/{user_id}/overview)"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: |
+          New endpoint returns the customer profile plus their appointments bucketed by status
+          (active / completed / cancelled / skipped), each enriched with service_name,
+          service_category and provider_name. Admin-only.
+      - working: true
+        agent: "testing"
+        comment: |
+          Verified end-to-end against the public preview URL (2026-04-24). All 15 assertions PASS.
+            T1  GET /api/admin/customers/user_624daf87be4b/overview as admin -> 200.
+                Shape OK: keys = [user, totals, active, completed, cancelled, skipped].
+                user object omits "password" (contains only user_id,email,name,role,
+                service_id,created_at,address,phone,photo).
+                totals shape {all:33, active:7, completed, cancelled, skipped} — totals.all
+                equals active.len + completed.len + cancelled.len + skipped.len (33 == 33).
+                Every appointment (33/33 across all buckets) carries the enrichment fields
+                service_name, service_category, provider_name in addition to normal
+                Appointment fields (appointment_id, service_id, user_id, user_name,
+                user_phone, status, position, queue_number, scheduled_date, scheduled_time,
+                booked_at, started_at, finished_at, rescheduled_from).
+                Bucketing is correct: active=={waiting,serving,scheduled}, completed==done,
+                cancelled==cancelled, skipped==skipped.
+            T2  GET /api/admin/customers/does_not_exist/overview as admin -> 404 with
+                body {"detail":"User not found"}.
+            T3  Same endpoint with doctor@queuelive.com token -> 403 with body
+                {"detail":"Admin only"}.
+          No backend code was modified by the testing agent.
+
+  - task: "Admin live clients dashboard (/api/admin/clients/live)"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: |
+          Returns one row per service with service meta, current status (running/paused/closed),
+          now_serving token, live_queue count, today's booked/done/cancelled, and owner contact.
+          Rows sorted open→paused→offline, live_queue desc. Admin-only.
+      - working: true
+        agent: "testing"
+        comment: |
+          Verified against the public preview URL (2026-04-24). All 6 assertions PASS.
+            T4  GET /api/admin/clients/live as admin -> 200. Response has keys
+                {rows, as_of}. as_of is ISO8601 (e.g. 2026-04-24T11:28:26.807077+00:00).
+                rows length == 5, matches total service count returned by GET /api/services
+                (>= 2 as required; the seeded DB currently has 5 services).
+                Every row contains the full required field set: service_id, name, category,
+                status, provider_name, location, client_code, avg_minutes_per_person,
+                owner (dict, possibly {}), live_queue (int), now_serving (int|None),
+                now_serving_name (str|None), today {booked, done, cancelled}.
+                Owner objects carry name/email/phone when a non-assistant staff owner exists.
+                Ordering: all rows come back running first, then paused, then closed/offline,
+                and within each status bucket live_queue is descending. Observed sequence:
+                [('running',1), ('running',0), ('running',0), ('running',0), ('running',0)].
+            T5  GET /api/admin/clients/live with doctor token -> 403 {"detail":"Admin only"}.
+
+          Light regression (also verified in the same run, all PASS):
+            - POST /api/auth/login for admin@queuelive.com / doctor@queuelive.com /
+              demo@queuelive.com -> all 200.
+            - GET /api/admin/stats (admin) -> 200 with keys users/services/appointments/top_clients.
+            - GET /api/appointments/active (demo customer) -> 200 with {active: ...}.
+            - GET /api/admin/clients/svc_demo_clinic/overview (admin, sibling endpoint) -> 200.
+          No backend code was modified.
+
 
 frontend:
   - task: "AM/PM time format app-wide"
@@ -529,10 +606,67 @@ metadata:
   run_ui: false
 
 test_plan:
-  current_focus: []
+  current_focus:
+    - "Admin customer drill-down (GET /api/admin/customers/{user_id}/overview)"
+    - "Admin live clients dashboard (GET /api/admin/clients/live)"
   stuck_tasks: []
   test_all: false
   test_priority: "high_first"
+
+agent_communication:
+  - agent: "testing"
+    message: |
+      Two new admin endpoints regression-tested (2026-04-24, /tmp/review_test.py against
+      the public preview URL). 30/30 assertions PASS. No backend code modified.
+
+      1) GET /api/admin/customers/{user_id}/overview — PASS
+         T1 admin + demo user_id -> 200. Response shape exactly as spec:
+            {user, totals:{all,active,completed,cancelled,skipped}, active[],
+             completed[], cancelled[], skipped[]}.
+            - user has NO 'password' field.
+            - totals.all (33) == active.len + completed.len + cancelled.len + skipped.len (33).
+            - Every appointment (33/33) is enriched with service_name, service_category,
+              provider_name in addition to normal Appointment fields.
+            - Bucketing correct: active == {waiting,serving,scheduled}, completed == done,
+              cancelled == cancelled, skipped == skipped.
+         T2 unknown user_id -> 404 {"detail":"User not found"}. ✅
+         T3 doctor token -> 403 {"detail":"Admin only"}. ✅
+
+      2) GET /api/admin/clients/live — PASS
+         T4 admin -> 200, {rows:[5], as_of:ISO8601}. rows length == /api/services length
+            (5 services, >= 2 as required). Every row carries service_id, name, category,
+            status, provider_name, location, client_code, avg_minutes_per_person,
+            owner{name,email,phone} (dict, possibly {}), live_queue(int),
+            now_serving(int|None), now_serving_name(str|None), today{booked,done,cancelled}.
+            Rows ordered running -> paused -> closed/offline, live_queue DESC within status.
+         T5 doctor token -> 403 {"detail":"Admin only"}. ✅
+
+      Light regression (all PASS):
+        - POST /api/auth/login admin/doctor/demo -> all 200.
+        - GET /api/admin/stats (admin) -> 200 with users/services/appointments keys.
+        - GET /api/appointments/active (demo) -> 200 with {active} key.
+        - GET /api/admin/clients/svc_demo_clinic/overview (admin sibling) -> 200.
+
+  - agent: "main"
+    message: |
+      Added two new admin endpoints — please regression-test them:
+        1) GET /api/admin/customers/{user_id}/overview
+           - admin token → 200 with shape {user, totals:{all,active,completed,cancelled,skipped},
+             active[], completed[], cancelled[], skipped[]}. Each appointment row should be
+             enriched with service_name, service_category, provider_name.
+           - invalid user_id → 404.
+           - non-admin token (e.g. doctor@queuelive.com) → 403.
+        2) GET /api/admin/clients/live
+           - admin token → 200 with {rows:[...], as_of:<iso>}. Each row must include
+             service_id, name, category, status, provider_name, live_queue, now_serving,
+             today:{booked,done,cancelled}, owner:{name,email,phone}, avg_minutes_per_person.
+           - rows sorted open→paused→offline, then by live_queue desc.
+           - non-admin → 403.
+      Use existing seeded creds:
+        admin@queuelive.com / admin123
+        doctor@queuelive.com / doctor123  (non-admin)
+        demo@queuelive.com / demo123      (sample customer user_id to drill into)
+      Nothing else in backend was changed. No regressions expected.
 
 agent_communication:
   - agent: "testing"

@@ -104,6 +104,10 @@ export default function AdminDashboard() {
         </View>
 
         <View style={styles.quickRow}>
+          <TouchableOpacity style={styles.quick} onPress={() => router.push('/admin/live')} testID="quick-live">
+            <Ionicons name="pulse-outline" size={22} color={COLORS.statusRunning} />
+            <Text style={styles.quickText}>Live clients</Text>
+          </TouchableOpacity>
           <TouchableOpacity style={styles.quick} onPress={() => router.push('/admin/stats/appointments')} testID="quick-appts">
             <Ionicons name="calendar-outline" size={22} color={COLORS.accent} />
             <Text style={styles.quickText}>All appointments</Text>

@@ -230,6 +230,28 @@ export default function MyQueue() {
                   </View>
                 )}
 
+                {/* Universal 3-metric tile row · IN QUEUE · WAITING TIME · AVG */}
+                <View style={styles.metricsRow}>
+                  <View style={styles.metricTile}>
+                    <Text style={styles.metricLabel}>IN QUEUE</Text>
+                    <Text style={styles.metricValue}>
+                      {isLive ? (isNow ? 'NOW' : `#${pos}`) : `#${a.queue_number}`}
+                    </Text>
+                  </View>
+                  <View style={styles.metricTile}>
+                    <Text style={styles.metricLabel}>WAITING TIME</Text>
+                    <Text style={styles.metricValue}>
+                      {isLive ? (isNow ? '0 min' : `~${eta}m`) : '—'}
+                    </Text>
+                  </View>
+                  <View style={styles.metricTile}>
+                    <Text style={styles.metricLabel}>AVG</Text>
+                    <Text style={styles.metricValue}>
+                      {(snap?.avg_minutes_per_person || svc.avg_minutes_per_person || 15)}m
+                    </Text>
+                  </View>
+                </View>
+
                 {a.rescheduled_from ? (
                   <Text style={styles.rescheduledNote}>
                     Rescheduled from {a.rescheduled_from}
@@ -322,6 +344,18 @@ const styles = StyleSheet.create({
   positionSub: { fontSize: 13, color: COLORS.textMuted, marginTop: 2 },
   nowText: { fontSize: 48, fontWeight: '800', color: COLORS.statusRunning, letterSpacing: -2 },
   scheduledBox: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.surfaceMuted, padding: SPACING.md, borderRadius: RADIUS.input },
+  metricsRow: {
+    flexDirection: 'row', gap: SPACING.sm, marginTop: SPACING.sm,
+  },
+  metricTile: {
+    flex: 1, alignItems: 'center', justifyContent: 'center',
+    paddingVertical: 10, paddingHorizontal: 6,
+    backgroundColor: COLORS.surface,
+    borderRadius: RADIUS.input,
+    borderWidth: 1, borderColor: COLORS.border, gap: 2,
+  },
+  metricLabel: { fontSize: 9, letterSpacing: 1.3, color: COLORS.textMuted, fontWeight: '700' },
+  metricValue: { fontSize: 16, fontWeight: '800', color: COLORS.primary, letterSpacing: -0.3 },
   schedDate: { fontSize: 16, fontWeight: '600', color: COLORS.primary },
   schedTime: { fontSize: 13, color: COLORS.textMuted, marginTop: 2 },
   tokenText: { fontSize: 18, fontWeight: '700', color: COLORS.accent },

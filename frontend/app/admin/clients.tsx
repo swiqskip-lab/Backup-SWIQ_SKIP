@@ -96,9 +96,15 @@ export function UserListScreen({ role, headerTitle, headerSub, createLabel }: { 
             <View style={styles.card}>
               <TouchableOpacity
                 style={{ flex: 1, gap: 3 }}
-                onPress={() => role === 'staff' && item.service_id ? router.push(`/admin/client/${item.service_id}`) : null}
-                activeOpacity={role === 'staff' ? 0.6 : 1}
-                testID={`admin-open-client-${item.user_id}`}
+                onPress={() => {
+                  if (role === 'staff' && item.service_id) {
+                    router.push(`/admin/client/${item.service_id}`);
+                  } else if (role === 'customer' && item.user_id) {
+                    router.push(`/admin/customer/${item.user_id}`);
+                  }
+                }}
+                activeOpacity={0.6}
+                testID={`admin-open-${role}-${item.user_id}`}
               >
                 <Text style={styles.name}>{item.name}</Text>
                 <Text style={styles.meta}>{item.email}</Text>
@@ -108,7 +114,7 @@ export function UserListScreen({ role, headerTitle, headerSub, createLabel }: { 
                     🏢 {(item as any).service_name} · {(item as any).service_category}
                   </Text>
                 ) : null}
-                <Text style={styles.count}>{item.appointment_count ?? 0} appointment(s){role === 'staff' ? ' · Tap to open' : ''}</Text>
+                <Text style={styles.count}>{item.appointment_count ?? 0} appointment(s) · Tap to open</Text>
               </TouchableOpacity>
               <View style={{ flexDirection: 'row', gap: 6 }}>
                 <TouchableOpacity

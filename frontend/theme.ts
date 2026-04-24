@@ -9,12 +9,13 @@ export const COLORS = {
   textMain: '#1A1D1C',
   textMuted: '#6F7572',
   border: '#E8E6E1',
-  statusRunning: '#426B52',
-  statusRunningBg: '#F0F7F2',
-  statusPaused: '#D9834E',
-  statusPausedBg: '#FFF4ED',
-  statusDelayed: '#A64444',
-  statusDelayedBg: '#FFF0F0',
+  // Universal semantic status colors (Open=green, Paused=orange, Offline=red)
+  statusRunning: '#1F9D55',      // Green · Open
+  statusRunningBg: '#E8F7EE',
+  statusPaused: '#E07A1A',       // Orange · Paused
+  statusPausedBg: '#FFF2E3',
+  statusDelayed: '#D0342C',      // Red · Offline/Closed/Danger
+  statusDelayedBg: '#FDECEB',
 };
 
 export const SPACING = {
@@ -30,3 +31,26 @@ export const RADIUS = {
   pill: 999,
   input: 16,
 };
+
+// Universal service status mapping. Use EVERYWHERE a service status is rendered
+// so Open → green, Paused → orange, Offline/Closed → red is consistent across the app.
+export type ServiceStatus = 'running' | 'paused' | 'closed' | 'offline' | string;
+
+export interface StatusInfo {
+  label: string;
+  fg: string;
+  bg: string;
+  dot: string;
+}
+
+export function getServiceStatusInfo(status?: ServiceStatus | null): StatusInfo {
+  const s = (status || '').toLowerCase();
+  if (s === 'paused') {
+    return { label: 'Paused', fg: COLORS.statusPaused, bg: COLORS.statusPausedBg, dot: COLORS.statusPaused };
+  }
+  if (s === 'closed' || s === 'offline') {
+    return { label: 'Offline', fg: COLORS.statusDelayed, bg: COLORS.statusDelayedBg, dot: COLORS.statusDelayed };
+  }
+  // Default = running = open
+  return { label: 'Open', fg: COLORS.statusRunning, bg: COLORS.statusRunningBg, dot: COLORS.statusRunning };
+}

@@ -1503,6 +1503,106 @@ async def admin_client_timeline(service_id: str, days: int = 30, user: User = De
     return [{"date": d, **buckets[d]} for d in dates]
 
 
+@api_router.get("/admin/customers/{user_id}/overview")
+async def admin_customer_overview(user_id: str, user: User = Depends(require_admin)):
+    """Admin drill-down of a specific customer: profile + their appointments split by status."""
+    target = await db.users.find_one({"user_id": user_id}, {"_id": 0, "password": 0})
+    if not target:
+        raise HTTPException(404, "User not found")
+
+    # All their appointments (newest first)
+    appts = await db.appointments.find(
+        {"user_id": user_id}, {"_id": 0}
+    ).sort("booked_at", -1).to_list(1000)
+
+    # Enrich with service name + category
+    svc_cache: Dict[str, Dict] = {}
+    for a in appts:
+        sid = a.get("service_id")
+        if sid and sid not in svc_cache:
+            s = await db.services.find_one({"service_id": sid}, {"_id": 0, "name": 1, "category": 1, "provider_name": 1})
+            svc_cache[sid] = s or {}
+        s = svc_cache.get(sid, {})
+        a["service_name"] = s.get("name", "Unknown service")
+        a["service_category"] = s.get("category", "")
+        a["provider_name"] = s.get("provider_name", "")
+
+    # Bucket by state
+    active = [a for a in appts if a.get("status") in ("waiting", "serving", "scheduled")]
+    completed = [a for a in appts if a.get("status") == "done"]
+    cancelled = [a for a in appts if a.get("status") == "cancelled"]
+    skipped = [a for a in appts if a.get("status") == "skipped"]
+
+    return {
+        "user": target,
+        "totals": {
+            "all": len(appts),
+            "active": len(active),
+            "completed": len(completed),
+            "cancelled": len(cancelled),
+            "skipped": len(skipped),
+        },
+        "active": active,
+        "completed": completed,
+        "cancelled": cancelled,
+        "skipped": skipped,
+    }
+
+
+@api_router.get("/admin/clients/live")
+async def admin_clients_live(user: User = Depends(require_admin)):
+    """Live ops dashboard across ALL clients. Returns one row per service with
+    current status (open/paused/offline), now-serving token, queue length and today's stats.
+    """
+    services = await db.services.find({}, {"_id": 0}).to_list(500)
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    rows: List[Dict] = []
+    for s in services:
+        sid = s.get("service_id")
+        if not sid:
+            continue
+        owner = await db.users.find_one(
+            {"service_id": sid, "role": "staff", "staff_role": {"$ne": "assistant"}},
+            {"_id": 0, "name": 1, "email": 1, "phone": 1},
+        )
+        # Live queue
+        live_q = await db.appointments.count_documents(
+            {"service_id": sid, "status": {"$in": ["waiting", "serving"]}}
+        )
+        serving = await db.appointments.find_one(
+            {"service_id": sid, "status": "serving"}, {"_id": 0, "queue_number": 1, "user_name": 1}
+        )
+        # Today stats
+        t_booked = await db.appointments.count_documents({"service_id": sid, "scheduled_date": today})
+        t_done = await db.appointments.count_documents(
+            {"service_id": sid, "scheduled_date": today, "status": "done"}
+        )
+        t_cancel = await db.appointments.count_documents(
+            {"service_id": sid, "scheduled_date": today, "status": "cancelled"}
+        )
+        rows.append({
+            "service_id": sid,
+            "name": s.get("name"),
+            "category": s.get("category"),
+            "status": s.get("status", "running"),
+            "provider_name": s.get("provider_name", ""),
+            "location": s.get("location", ""),
+            "client_code": s.get("client_code", ""),
+            "avg_minutes_per_person": s.get("avg_minutes_per_person", 15),
+            "owner": owner or {},
+            "live_queue": live_q,
+            "now_serving": serving.get("queue_number") if serving else None,
+            "now_serving_name": serving.get("user_name") if serving else None,
+            "today": {"booked": t_booked, "done": t_done, "cancelled": t_cancel},
+        })
+    # Sort: open first, then paused, then offline; inside each by live_queue desc
+    status_rank = {"running": 0, "paused": 1, "closed": 2, "offline": 2}
+    rows.sort(key=lambda r: (status_rank.get(r["status"], 3), -r["live_queue"]))
+    return {"rows": rows, "as_of": datetime.now(timezone.utc).isoformat()}
+
+
+
+
 # Admin CRUD on categories (affects what clients see in Edit Profile)
 @api_router.post("/admin/categories")
 async def admin_create_category(body: CategoryIn, user: User = Depends(require_admin)):

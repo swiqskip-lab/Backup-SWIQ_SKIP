@@ -726,15 +726,33 @@ export default function StaffDashboard() {
                     testID={`staff-walkin-date-${iso}`}
                     disabled={off}
                     onPress={() => loadWalkInSlots(iso)}
-                    style={[styles.dayPill, active && styles.dayPillActive, off && { opacity: 0.4 }]}
+                    style={[
+                      styles.dayPill,
+                      active && styles.dayPillActive,
+                      off && styles.dayPillUnavailable,
+                    ]}
+                    activeOpacity={0.7}
                   >
-                    <Text style={[styles.dayDow, active && { color: '#fff' }]}>
+                    <Text style={[
+                      styles.dayDow,
+                      active && { color: '#fff' },
+                      off && { color: COLORS.statusDelayed },
+                    ]}>
                       {d.toLocaleDateString('en', { weekday: 'short' }).toUpperCase()}
                     </Text>
-                    <Text style={[styles.dayNum, active && { color: '#fff' }]}>{d.getDate()}</Text>
-                    <Text style={[styles.dayMon, active && { color: '#fff' }]}>
-                      {d.toLocaleDateString('en', { month: 'short' }).toUpperCase()}
+                    <Text style={[
+                      styles.dayNum,
+                      active && { color: '#fff' },
+                      off && { color: COLORS.statusDelayed, textDecorationLine: 'line-through' },
+                    ]}>{d.getDate()}</Text>
+                    <Text style={[
+                      styles.dayMon,
+                      active && { color: '#fff' },
+                      off && { color: COLORS.statusDelayed },
+                    ]}>
+                      {off ? 'OFF' : d.toLocaleDateString('en', { month: 'short' }).toUpperCase()}
                     </Text>
+                    {off ? <View style={styles.dayPillStrike} /> : null}
                   </TouchableOpacity>
                 );
               })}
@@ -856,15 +874,33 @@ export default function StaffDashboard() {
                         testID={`staff-resched-date-${iso}`}
                         disabled={off}
                         onPress={() => loadRescheduleSlots(iso)}
-                        style={[styles.dayPill, active && styles.dayPillActive, off && { opacity: 0.4 }]}
+                        style={[
+                          styles.dayPill,
+                          active && styles.dayPillActive,
+                          off && styles.dayPillUnavailable,
+                        ]}
+                        activeOpacity={0.7}
                       >
-                        <Text style={[styles.dayDow, active && { color: '#fff' }]}>
+                        <Text style={[
+                          styles.dayDow,
+                          active && { color: '#fff' },
+                          off && { color: COLORS.statusDelayed },
+                        ]}>
                           {d.toLocaleDateString('en', { weekday: 'short' }).toUpperCase()}
                         </Text>
-                        <Text style={[styles.dayNum, active && { color: '#fff' }]}>{d.getDate()}</Text>
-                        <Text style={[styles.dayMon, active && { color: '#fff' }]}>
-                          {d.toLocaleDateString('en', { month: 'short' }).toUpperCase()}
+                        <Text style={[
+                          styles.dayNum,
+                          active && { color: '#fff' },
+                          off && { color: COLORS.statusDelayed, textDecorationLine: 'line-through' },
+                        ]}>{d.getDate()}</Text>
+                        <Text style={[
+                          styles.dayMon,
+                          active && { color: '#fff' },
+                          off && { color: COLORS.statusDelayed },
+                        ]}>
+                          {off ? 'OFF' : d.toLocaleDateString('en', { month: 'short' }).toUpperCase()}
                         </Text>
+                        {off ? <View style={styles.dayPillStrike} /> : null}
                       </TouchableOpacity>
                     );
                   })}
@@ -1190,10 +1226,20 @@ const styles = StyleSheet.create({
   },
   dayPill: {
     width: 64, paddingVertical: 10, alignItems: 'center',
-    borderRadius: RADIUS.input, borderWidth: 1, borderColor: COLORS.border,
+    borderRadius: RADIUS.input, borderWidth: 1.5, borderColor: COLORS.border,
     backgroundColor: COLORS.surface,
+    position: 'relative', overflow: 'hidden',
   },
   dayPillActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
+  dayPillUnavailable: {
+    backgroundColor: COLORS.statusDelayedBg,
+    borderColor: COLORS.statusDelayed + '66',
+    opacity: 0.92,
+  },
+  dayPillStrike: {
+    position: 'absolute', left: 6, right: 6, top: '50%',
+    height: 1.5, backgroundColor: COLORS.statusDelayed + '77', transform: [{ rotate: '-14deg' }],
+  },
   dayDow: { fontSize: 9, letterSpacing: 1, color: COLORS.textMuted, fontWeight: '600' },
   dayNum: { fontSize: 20, fontWeight: '700', color: COLORS.primary, marginTop: 2 },
   dayMon: { fontSize: 9, letterSpacing: 1, color: COLORS.textMuted, fontWeight: '600', marginTop: 2 },

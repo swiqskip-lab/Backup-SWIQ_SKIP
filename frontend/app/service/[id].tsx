@@ -252,17 +252,35 @@ export default function ServiceDetail() {
                     testID={`cal-date-${iso}`}
                     disabled={unavail}
                     onPress={() => loadSlots(iso)}
-                    style={[styles.dateCell, active && styles.dateCellActive, unavail && styles.dateCellDisabled]}
+                    style={[
+                      styles.dateCell,
+                      active && styles.dateCellActive,
+                      unavail && styles.dateCellUnavailable,
+                    ]}
+                    activeOpacity={0.7}
                   >
-                    <Text style={[styles.dateDow, active && { color: '#fff' }]}>
+                    <Text style={[
+                      styles.dateDow,
+                      active && { color: '#fff' },
+                      unavail && { color: COLORS.statusDelayed },
+                    ]}>
                       {d.toLocaleDateString('en', { weekday: 'short' }).toUpperCase()}
                     </Text>
-                    <Text style={[styles.dateNum, active && { color: '#fff' }, unavail && { textDecorationLine: 'line-through' }]}>
+                    <Text style={[
+                      styles.dateNum,
+                      active && { color: '#fff' },
+                      unavail && { color: COLORS.statusDelayed, textDecorationLine: 'line-through' },
+                    ]}>
                       {d.getDate()}
                     </Text>
-                    <Text style={[styles.dateMon, active && { color: '#fff' }]}>
-                      {d.toLocaleDateString('en', { month: 'short' }).toUpperCase()}
+                    <Text style={[
+                      styles.dateMon,
+                      active && { color: '#fff' },
+                      unavail && { color: COLORS.statusDelayed },
+                    ]}>
+                      {unavail ? 'OFF' : d.toLocaleDateString('en', { month: 'short' }).toUpperCase()}
                     </Text>
+                    {unavail ? <View style={styles.dateCellStrike} /> : null}
                   </TouchableOpacity>
                 );
               })}
@@ -561,11 +579,20 @@ const styles = StyleSheet.create({
   clearText: { color: COLORS.accent, fontSize: 12, fontWeight: '500' },
   dateCell: {
     width: 60, paddingVertical: 10, alignItems: 'center',
-    borderRadius: RADIUS.input, borderWidth: 1, borderColor: COLORS.border,
+    borderRadius: RADIUS.input, borderWidth: 1.5, borderColor: COLORS.border,
     backgroundColor: COLORS.surface,
+    position: 'relative', overflow: 'hidden',
   },
   dateCellActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
-  dateCellDisabled: { backgroundColor: COLORS.surfaceMuted, borderStyle: 'dashed' },
+  dateCellUnavailable: {
+    backgroundColor: COLORS.statusDelayedBg,
+    borderColor: COLORS.statusDelayed + '66',
+    opacity: 0.92,
+  },
+  dateCellStrike: {
+    position: 'absolute', left: 6, right: 6, top: '50%',
+    height: 1.5, backgroundColor: COLORS.statusDelayed + '77', transform: [{ rotate: '-14deg' }],
+  },
   dateDow: { fontSize: 10, letterSpacing: 1, color: COLORS.textMuted, fontWeight: '600' },
   dateNum: { fontSize: 20, fontWeight: '700', color: COLORS.primary, marginTop: 2 },
   dateMon: { fontSize: 10, color: COLORS.textMuted, marginTop: 2 },

@@ -231,6 +231,10 @@ export default function MyQueue() {
                 )}
 
                 {/* Universal 3-metric tile row · IN QUEUE · WAITING TIME · AVG */}
+                <View style={styles.liveStatusHeader}>
+                  {isLive ? <View style={styles.liveDot} /> : null}
+                  <Text style={styles.liveStatusTitle}>LIVE STATUS</Text>
+                </View>
                 <View style={styles.metricsRow}>
                   <View style={styles.metricTile}>
                     <Text style={styles.metricLabel}>IN QUEUE</Text>
@@ -344,8 +348,20 @@ const styles = StyleSheet.create({
   positionSub: { fontSize: 13, color: COLORS.textMuted, marginTop: 2 },
   nowText: { fontSize: 48, fontWeight: '800', color: COLORS.statusRunning, letterSpacing: -2 },
   scheduledBox: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.surfaceMuted, padding: SPACING.md, borderRadius: RADIUS.input },
+  liveStatusHeader: {
+    flexDirection: 'row', alignItems: 'center', gap: 6,
+    marginTop: SPACING.md, marginBottom: 2,
+  },
+  liveDot: {
+    width: 7, height: 7, borderRadius: 4,
+    backgroundColor: COLORS.statusRunning,
+  },
+  liveStatusTitle: {
+    fontSize: 11, fontWeight: '800', letterSpacing: 1.8,
+    color: COLORS.primary,
+  },
   metricsRow: {
-    flexDirection: 'row', gap: SPACING.sm, marginTop: SPACING.sm,
+    flexDirection: 'row', gap: SPACING.sm, marginTop: 4,
   },
   metricTile: {
     flex: 1, alignItems: 'center', justifyContent: 'center',

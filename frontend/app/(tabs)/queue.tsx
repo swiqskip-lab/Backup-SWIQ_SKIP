@@ -187,48 +187,59 @@ export default function MyQueue() {
 
           return (
             <View key={a.appointment_id} style={styles.apptCard} testID={`myq-appt-${a.appointment_id}`}>
-              <View style={styles.apptHeader}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.svcName}>{svc.name || 'Service'}</Text>
-                  <Text style={styles.svcProvider}>{svc.provider_name || ''}</Text>
-                </View>
-                <View style={[styles.statusPill, { backgroundColor: st.bg, borderColor: st.fg + '33' }]}>
-                  <View style={[styles.statusDot, { backgroundColor: st.fg }]} />
-                  <Text style={[styles.statusText, { color: st.fg }]}>{st.label}</Text>
-                </View>
-              </View>
-
-              {isLive ? (
-                <Animated.View style={[styles.hero, { transform: [{ scale: pulse }] }]}>
-                  {isNow ? (
-                    <>
-                      <Text style={styles.youArePrefix}>IT&apos;S YOUR TURN</Text>
-                      <Text style={styles.nowText}>NOW</Text>
-                    </>
-                  ) : (
-                    <>
-                      <Text style={styles.youArePrefix}>YOU ARE</Text>
-                      <Text style={styles.positionText}>#{pos}</Text>
-                      <Text style={styles.positionSub}>~{eta} min waiting time</Text>
-                    </>
-                  )}
-                </Animated.View>
-              ) : (
-                <View style={styles.scheduledBox}>
-                  <Ionicons name="calendar-outline" size={24} color={COLORS.primary} />
-                  <View style={{ flex: 1, marginLeft: SPACING.sm }}>
-                    <Text style={styles.schedDate}>{prettyDate(a.scheduled_date)}</Text>
-                    <Text style={styles.schedTime}>{to12h(a.scheduled_time)}</Text>
+              <TouchableOpacity
+                testID={`myq-appt-card-${a.appointment_id}`}
+                activeOpacity={0.7}
+                onPress={() => router.push(`/service/${a.service_id}`)}
+              >
+                <View style={styles.apptHeader}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.svcName}>{svc.name || 'Service'}</Text>
+                    <Text style={styles.svcProvider}>{svc.provider_name || ''}</Text>
                   </View>
-                  <Text style={styles.tokenText}>#{a.queue_number}</Text>
+                  <View style={[styles.statusPill, { backgroundColor: st.bg, borderColor: st.fg + '33' }]}>
+                    <View style={[styles.statusDot, { backgroundColor: st.fg }]} />
+                    <Text style={[styles.statusText, { color: st.fg }]}>{st.label}</Text>
+                  </View>
                 </View>
-              )}
 
-              {a.rescheduled_from ? (
-                <Text style={styles.rescheduledNote}>
-                  Rescheduled from {a.rescheduled_from}
-                </Text>
-              ) : null}
+                {isLive ? (
+                  <Animated.View style={[styles.hero, { transform: [{ scale: pulse }] }]}>
+                    {isNow ? (
+                      <>
+                        <Text style={styles.youArePrefix}>IT&apos;S YOUR TURN</Text>
+                        <Text style={styles.nowText}>NOW</Text>
+                      </>
+                    ) : (
+                      <>
+                        <Text style={styles.youArePrefix}>YOU ARE</Text>
+                        <Text style={styles.positionText}>#{pos}</Text>
+                        <Text style={styles.positionSub}>~{eta} min waiting time</Text>
+                      </>
+                    )}
+                  </Animated.View>
+                ) : (
+                  <View style={styles.scheduledBox}>
+                    <Ionicons name="calendar-outline" size={24} color={COLORS.primary} />
+                    <View style={{ flex: 1, marginLeft: SPACING.sm }}>
+                      <Text style={styles.schedDate}>{prettyDate(a.scheduled_date)}</Text>
+                      <Text style={styles.schedTime}>{to12h(a.scheduled_time)}</Text>
+                    </View>
+                    <Text style={styles.tokenText}>#{a.queue_number}</Text>
+                  </View>
+                )}
+
+                {a.rescheduled_from ? (
+                  <Text style={styles.rescheduledNote}>
+                    Rescheduled from {a.rescheduled_from}
+                  </Text>
+                ) : null}
+
+                <View style={styles.tapHintRow}>
+                  <Ionicons name="open-outline" size={11} color={COLORS.textMuted} />
+                  <Text style={styles.tapHint}>Tap card to view service · book again or see details</Text>
+                </View>
+              </TouchableOpacity>
 
               <View style={styles.actionRow}>
                 <TouchableOpacity
@@ -319,6 +330,12 @@ const styles = StyleSheet.create({
   schedTime: { fontSize: 13, color: COLORS.textMuted, marginTop: 2 },
   tokenText: { fontSize: 18, fontWeight: '700', color: COLORS.accent },
   rescheduledNote: { fontSize: 11, color: COLORS.statusPaused, fontStyle: 'italic', textAlign: 'center' },
+  tapHintRow: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4,
+    marginTop: SPACING.sm, paddingTop: SPACING.sm,
+    borderTopWidth: 1, borderTopColor: COLORS.border,
+  },
+  tapHint: { fontSize: 10, color: COLORS.textMuted, fontStyle: 'italic' },
   actionRow: { flexDirection: 'row', gap: 8, marginTop: SPACING.sm },
   rescheduleBtn: {
     flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,

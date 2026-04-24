@@ -18,7 +18,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import { apiRequest, BACKEND, useAuth } from '../../auth';
-import { COLORS, SPACING, RADIUS } from '../../theme';
+import { COLORS, SPACING, RADIUS, getServiceStatusInfo } from '../../theme';
 import { to12h, prettyDate } from '../../utils/time';
 
 export default function ServiceDetail() {
@@ -152,12 +152,7 @@ export default function ServiceDetail() {
   const waiting = snap?.waiting_count ?? 0;
   const etaForNew = (waiting + 1) * service.avg_minutes_per_person;
   const status = snap?.status || service.status;
-  const statusMap: any = {
-    running: { bg: COLORS.statusRunningBg, fg: COLORS.statusRunning, label: 'Running' },
-    paused: { bg: COLORS.statusPausedBg, fg: COLORS.statusPaused, label: 'Paused' },
-    closed: { bg: COLORS.statusDelayedBg, fg: COLORS.statusDelayed, label: 'Closed' },
-  };
-  const sb = statusMap[status] || statusMap.running;
+  const sb = getServiceStatusInfo(status);
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
@@ -439,7 +434,15 @@ const styles = StyleSheet.create({
   provider: { fontSize: 15, color: COLORS.textMain },
   location: { fontSize: 13, color: COLORS.textMuted },
   desc: { fontSize: 14, color: COLORS.textMain, lineHeight: 20, marginTop: SPACING.sm },
-  statRow: { flexDirection: 'row', gap: SPACING.sm, marginTop: SPACING.md },
+  statRow: { flexDirection: 'row', gap: SPACING.sm, marginTop: 4 },
+  liveStatusHeader: {
+    flexDirection: 'row', alignItems: 'center', gap: 6,
+    marginTop: SPACING.md, marginBottom: 2,
+  },
+  liveStatusDot: { width: 7, height: 7, borderRadius: 4 },
+  liveStatusTitle: {
+    fontSize: 11, fontWeight: '800', letterSpacing: 1.8, color: COLORS.primary,
+  },
   statCard: {
     flex: 1, padding: SPACING.md,
     backgroundColor: COLORS.surface, borderRadius: RADIUS.input,
@@ -544,6 +547,20 @@ const styles = StyleSheet.create({
   galleryImg: { width: 160, height: 110, borderRadius: RADIUS.input, backgroundColor: COLORS.surfaceMuted },
   successBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.5)', alignItems: 'center', justifyContent: 'center' },
   successCard: {
+    backgroundColor: COLORS.surface, borderRadius: 28,
+    padding: SPACING.xl, alignItems: 'center',
+    maxWidth: 320, width: '80%',
+  },
+  successIcon: {
+    width: 96, height: 96, borderRadius: 48,
+    backgroundColor: COLORS.statusRunning,
+    alignItems: 'center', justifyContent: 'center',
+    marginBottom: SPACING.md,
+  },
+  successTitle: { fontSize: 22, fontWeight: '600', color: COLORS.primary, marginBottom: 4 },
+  successSub: { fontSize: 14, color: COLORS.textMuted, textAlign: 'center' },
+});
+cessCard: {
     backgroundColor: COLORS.surface, borderRadius: 28,
     padding: SPACING.xl, alignItems: 'center',
     maxWidth: 320, width: '80%',

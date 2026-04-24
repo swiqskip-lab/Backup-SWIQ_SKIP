@@ -986,6 +986,8 @@ async def call_next(service_id: str, user: User = Depends(require_owner_only)):
     except Exception as e:
         logger.warning(f"notify err on call_next: {e}")
     return {"next": nxt}
+
+@api_router.post("/services/{service_id}/skip/{appointment_id}")
 async def skip_appointment(service_id: str, appointment_id: str, user: User = Depends(require_owner_only)):
     await db.appointments.update_one(
         {"appointment_id": appointment_id},

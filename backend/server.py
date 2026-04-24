@@ -2197,6 +2197,137 @@ async def admin_broadcast(body: BroadcastIn, user: User = Depends(require_admin)
             pass
     return {"ok": True, "sent": sent}
 
+# ============ GROWTH ANALYTICS ============
+@api_router.get("/admin/analytics/growth")
+async def admin_growth(granularity: str = "day", days: int = 30,
+                        user: User = Depends(require_admin)):
+    """Returns new-customer / new-client growth buckets.
+    granularity: day | month | year. days: window for 'day' (default 30).
+    For month → last 12 months, for year → last 5 years.
+    """
+    now = datetime.now(timezone.utc)
+    buckets: List[str] = []
+    if granularity == "day":
+        for i in range(days - 1, -1, -1):
+            d = now - timedelta(days=i)
+            buckets.append(d.strftime("%Y-%m-%d"))
+        fmt = "%Y-%m-%d"
+    elif granularity == "month":
+        for i in range(11, -1, -1):
+            y = now.year
+            m = now.month - i
+            while m <= 0:
+                m += 12
+                y -= 1
+            buckets.append(f"{y:04d}-{m:02d}")
+        fmt = "%Y-%m"
+    else:  # year
+        for i in range(4, -1, -1):
+            buckets.append(str(now.year - i))
+        fmt = "%Y"
+
+    def _key(dt):
+        if not dt:
+            return None
+        if isinstance(dt, str):
+            try:
+                dt = datetime.fromisoformat(dt.replace("Z", "+00:00"))
+            except Exception:
+                return None
+        return dt.strftime(fmt)
+
+    customers = await db.users.find({"role": "customer"}, {"_id": 0, "created_at": 1}).to_list(50000)
+    clients = await db.users.find({"role": "staff"}, {"_id": 0, "created_at": 1}).to_list(50000)
+    appts = await db.appointments.find({}, {"_id": 0, "booked_at": 1, "status": 1}).to_list(50000)
+
+    cust_b = {k: 0 for k in buckets}
+    clnt_b = {k: 0 for k in buckets}
+    appt_b = {k: 0 for k in buckets}
+    done_b = {k: 0 for k in buckets}
+    cncl_b = {k: 0 for k in buckets}
+    for u in customers:
+        k = _key(u.get("created_at"))
+        if k in cust_b:
+            cust_b[k] += 1
+    for u in clients:
+        k = _key(u.get("created_at"))
+        if k in clnt_b:
+            clnt_b[k] += 1
+    for a in appts:
+        k = _key(a.get("booked_at"))
+        if k in appt_b:
+            appt_b[k] += 1
+            if a.get("status") == "done":
+                done_b[k] += 1
+            elif a.get("status") == "cancelled":
+                cncl_b[k] += 1
+
+    return {
+        "granularity": granularity,
+        "buckets": buckets,
+        "new_customers": [cust_b[k] for k in buckets],
+        "new_clients": [clnt_b[k] for k in buckets],
+        "appointments": [appt_b[k] for k in buckets],
+        "completed": [done_b[k] for k in buckets],
+        "cancelled": [cncl_b[k] for k in buckets],
+        "totals": {
+            "customers": sum(cust_b.values()),
+            "clients": sum(clnt_b.values()),
+            "appointments": sum(appt_b.values()),
+            "completed": sum(done_b.values()),
+            "cancelled": sum(cncl_b.values()),
+            "all_customers": len(customers),
+            "all_clients": len(clients),
+        },
+    }
+
+
+# ============ SUBSCRIBED CLIENTS LIST ============
+@api_router.get("/admin/subscribed")
+async def admin_subscribed(user: User = Depends(require_admin)):
+    """All services with subscription info + days-left computed server-side."""
+    svcs = await db.services.find({}, {"_id": 0}).to_list(1000)
+    rows: List[Dict] = []
+    now = datetime.now(timezone.utc)
+    for s in svcs:
+        sub = s.get("subscription") or {}
+        exp = sub.get("expires_at")
+        days_left: Optional[int] = None
+        if exp:
+            try:
+                exp_dt = exp if isinstance(exp, datetime) else datetime.fromisoformat(str(exp).replace("Z", "+00:00"))
+                if exp_dt.tzinfo is None:
+                    exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+                days_left = (exp_dt - now).days
+            except Exception:
+                days_left = None
+        owner = await db.users.find_one(
+            {"service_id": s.get("service_id"), "role": "staff", "staff_role": {"$ne": "assistant"}},
+            {"_id": 0, "name": 1, "email": 1, "phone": 1, "address": 1},
+        )
+        rows.append({
+            "service_id": s.get("service_id"),
+            "name": s.get("name"),
+            "category": s.get("category"),
+            "provider_name": s.get("provider_name", ""),
+            "location": s.get("location", ""),
+            "client_code": s.get("client_code", ""),
+            "status": sub.get("status", "none"),  # trial | active | cancelled | expired | none
+            "plan": sub.get("plan", ""),
+            "expires_at": str(exp) if exp else "",
+            "days_left": days_left if days_left is not None else "",
+            "trial_used": sub.get("trial_used", False),
+            "owner_name": (owner or {}).get("name", ""),
+            "owner_email": (owner or {}).get("email", ""),
+            "owner_phone": (owner or {}).get("phone", ""),
+            "owner_address": (owner or {}).get("address", ""),
+        })
+    rank = {"active": 0, "trial": 1, "expired": 2, "cancelled": 3, "none": 4}
+    rows.sort(key=lambda r: (rank.get(r["status"], 99),
+                             r["days_left"] if isinstance(r["days_left"], int) else 99999))
+    return {"rows": rows, "as_of": now.isoformat()}
+
+
 # ============ CSV EXPORT ============
 def _csv_escape(v) -> str:
     if v is None:
@@ -2213,35 +2344,75 @@ def _to_csv(rows: List[Dict], cols: List[str]) -> str:
     return "\n".join(lines) + "\n"
 
 @api_router.get("/admin/export/{kind}.csv")
-async def admin_export_csv(kind: str, user: User = Depends(require_admin)):
+async def admin_export_csv(kind: str,
+                            granularity: str = "day",
+                            days: int = 30,
+                            user: User = Depends(require_admin)):
     from fastapi.responses import Response
     if kind == "customers":
         docs = await db.users.find({"role": "customer"}, {"_id": 0, "password": 0}).to_list(10000)
-        # enrich with appointment counts
         for d in docs:
             d["appointment_count"] = await db.appointments.count_documents({"user_id": d["user_id"]})
-        csv_text = _to_csv(docs, ["user_id", "name", "email", "phone", "address", "appointment_count", "created_at"])
+            d["completed_count"] = await db.appointments.count_documents({"user_id": d["user_id"], "status": "done"})
+            d["cancelled_count"] = await db.appointments.count_documents({"user_id": d["user_id"], "status": "cancelled"})
+        csv_text = _to_csv(docs, [
+            "user_id", "name", "email", "phone", "address",
+            "appointment_count", "completed_count", "cancelled_count", "created_at",
+        ])
     elif kind == "clients":
         docs = await db.users.find({"role": "staff"}, {"_id": 0, "password": 0}).to_list(10000)
         for d in docs:
-            svc = await db.services.find_one({"service_id": d.get("service_id")}, {"_id": 0, "name": 1, "category": 1}) if d.get("service_id") else None
+            svc = await db.services.find_one({"service_id": d.get("service_id")}, {"_id": 0}) if d.get("service_id") else None
             d["service_name"] = svc.get("name") if svc else ""
             d["service_category"] = svc.get("category") if svc else ""
-        csv_text = _to_csv(docs, ["user_id", "name", "email", "phone", "service_name", "service_category", "staff_role", "created_at"])
-    elif kind == "appointments":
-        docs = await db.appointments.find({}, {"_id": 0}).sort("booked_at", -1).limit(10000).to_list(10000)
-        for a in docs:
-            svc = await db.services.find_one({"service_id": a["service_id"]}, {"_id": 0, "name": 1})
-            a["service_name"] = svc.get("name") if svc else ""
+            d["service_location"] = svc.get("location") if svc else ""
+            d["service_status"] = svc.get("status") if svc else ""
+            sub = (svc or {}).get("subscription") or {}
+            d["subscription_status"] = sub.get("status", "none")
+            d["subscription_plan"] = sub.get("plan", "")
+            d["subscription_expires_at"] = str(sub.get("expires_at", ""))
         csv_text = _to_csv(docs, [
-            "appointment_id", "service_id", "service_name", "user_id", "user_name", "user_phone",
-            "status", "queue_number", "scheduled_date", "scheduled_time", "cancellation_reason",
-            "cancelled_by", "booked_at",
+            "user_id", "name", "email", "phone", "address",
+            "service_name", "service_category", "service_location", "service_status",
+            "staff_role", "subscription_status", "subscription_plan", "subscription_expires_at",
+            "created_at",
         ])
+    elif kind == "appointments":
+        docs = await db.appointments.find({}, {"_id": 0}).sort("booked_at", -1).limit(20000).to_list(20000)
+        for a in docs:
+            svc = await db.services.find_one({"service_id": a["service_id"]}, {"_id": 0, "name": 1, "category": 1})
+            a["service_name"] = svc.get("name") if svc else ""
+            a["service_category"] = svc.get("category") if svc else ""
+        csv_text = _to_csv(docs, [
+            "appointment_id", "service_id", "service_name", "service_category",
+            "user_id", "user_name", "user_phone",
+            "status", "queue_number", "scheduled_date", "scheduled_time",
+            "cancellation_reason", "cancelled_by", "booked_at", "finished_at",
+        ])
+    elif kind == "subscribed":
+        data = await admin_subscribed(user)
+        csv_text = _to_csv(data["rows"], [
+            "service_id", "name", "category", "provider_name", "location", "client_code",
+            "status", "plan", "expires_at", "days_left", "trial_used",
+            "owner_name", "owner_email", "owner_phone", "owner_address",
+        ])
+    elif kind == "growth":
+        data = await admin_growth(granularity=granularity, days=days, user=user)
+        rows = []
+        for i, b in enumerate(data["buckets"]):
+            rows.append({
+                "bucket": b,
+                "new_customers": data["new_customers"][i],
+                "new_clients": data["new_clients"][i],
+                "appointments": data["appointments"][i],
+                "completed": data["completed"][i],
+                "cancelled": data["cancelled"][i],
+            })
+        csv_text = _to_csv(rows, ["bucket", "new_customers", "new_clients", "appointments", "completed", "cancelled"])
     else:
         raise HTTPException(400, "Unknown export kind")
     return Response(content=csv_text, media_type="text/csv",
-                    headers={"Content-Disposition": f'attachment; filename=\"{kind}.csv\"'})
+                    headers={"Content-Disposition": f'attachment; filename="{kind}.csv"'})
 
 app.include_router(api_router)
 

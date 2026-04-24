@@ -39,8 +39,9 @@ export default function AdminMenu() {
     {
       title: 'INSIGHTS & TOOLS',
       items: [
+        { key: 'growth', title: 'Growth analytics', subtitle: 'Charts & exportable reports', icon: 'bar-chart-outline', color: COLORS.statusRunning, href: '/admin/growth' },
         { key: 'appointments', title: 'All appointments', subtitle: 'Global list with filters', icon: 'calendar-outline', color: COLORS.primary, href: '/admin/stats/appointments' },
-        { key: 'subscription', title: 'Subscriptions', subtitle: 'Plans, trials, billing', icon: 'card-outline', color: COLORS.primary, href: '/admin/subscription' },
+        { key: 'subscription', title: 'Subscriptions', subtitle: 'Plans, trials, subscribers', icon: 'card-outline', color: COLORS.primary, href: '/admin/subscription' },
         { key: 'tools', title: 'Broadcast & Export', subtitle: 'Announcements, CSV dumps', icon: 'construct-outline', color: COLORS.primary, href: '/admin/tools' },
       ],
     },

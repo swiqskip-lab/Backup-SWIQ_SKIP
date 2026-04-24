@@ -1,198 +1,192 @@
 """
-Regression smoke test after modular refactor (models.py + email_templates.py extracted).
-
-Tests exactly the 8 cases from the review request against the public preview URL.
+Backend regression test for admin growth analytics / subscribed list / CSV exports.
+Targets the public preview URL via EXPO_PUBLIC_BACKEND_URL from /app/frontend/.env.
 """
 import os
 import sys
-import time
 import json
-import uuid
 import requests
-from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
-BASE = "https://wait-status-live.preview.emergentagent.com/api"
+env_path = Path("/app/frontend/.env")
+BASE = None
+for line in env_path.read_text().splitlines():
+    if line.startswith("EXPO_PUBLIC_BACKEND_URL=") or line.startswith("REACT_APP_BACKEND_URL="):
+        BASE = line.split("=", 1)[1].strip().strip('"')
+API = BASE.rstrip("/") + "/api"
+print(f"Testing against: {API}")
 
-results = []
-def log(ok, name, detail=""):
-    tag = "PASS" if ok else "FAIL"
-    print(f"[{tag}] {name} {('- ' + detail) if detail else ''}")
-    results.append((ok, name, detail))
+ADMIN = ("admin@queuelive.com", "admin123")
+DOCTOR = ("doctor@queuelive.com", "doctor123")
 
+PASS = []
+FAIL = []
 
-def login(email, pw):
-    r = requests.post(f"{BASE}/auth/login", json={"email": email, "password": pw}, timeout=30)
-    return r
+def check(ok, label, detail=""):
+    if ok:
+        PASS.append(label)
+        print(f"  OK  {label}")
+    else:
+        FAIL.append((label, detail))
+        print(f"  FAIL {label}   -- {detail}")
 
+def login(email, password):
+    r = requests.post(f"{API}/auth/login", json={"email": email, "password": password}, timeout=30)
+    assert r.status_code == 200, f"login failed {email}: {r.status_code} {r.text}"
+    return r.json()["access_token"]
 
-def auth_headers(token):
+def H(token):
     return {"Authorization": f"Bearer {token}"}
 
+def hdr():
+    print(f"\n=== {sys._getframe(1).f_code.co_name} ===")
 
-def main():
-    # 1) Admin login
-    r = login("admin@queuelive.com", "admin123")
-    ok = r.status_code == 200 and "access_token" in r.json()
-    log(ok, "1) admin login", f"status={r.status_code}")
-    if not ok:
-        print(r.text); sys.exit(1)
-    admin_token = r.json()["access_token"]
+admin_tok = login(*ADMIN)
+doctor_tok = login(*DOCTOR)
+print("admin token OK, doctor token OK")
 
-    # 2) Doctor login
-    r = login("doctor@queuelive.com", "doctor123")
-    ok = r.status_code == 200 and "access_token" in r.json()
-    log(ok, "2) doctor login", f"status={r.status_code}")
-    if not ok: print(r.text); sys.exit(1)
-    doctor_token = r.json()["access_token"]
+def test_A_growth():
+    hdr()
+    r = requests.get(f"{API}/admin/analytics/growth", params={"granularity": "day", "days": 30},
+                     headers=H(admin_tok), timeout=30)
+    check(r.status_code == 200, "A1 growth day=30 status 200", f"got {r.status_code} {r.text[:200]}")
+    if r.status_code == 200:
+        j = r.json()
+        check(j.get("granularity") == "day", "A1 granularity=='day'", f"got {j.get('granularity')}")
+        check(len(j.get("buckets", [])) == 30, "A1 buckets length 30", f"got {len(j.get('buckets', []))}")
+        for a in ["new_customers", "new_clients", "appointments", "completed", "cancelled"]:
+            check(len(j.get(a, [])) == 30, f"A1 {a} length 30", f"got {len(j.get(a, []))}")
+        totals = j.get("totals", {})
+        for k in ["customers", "clients", "appointments", "completed", "cancelled", "all_customers", "all_clients"]:
+            v = totals.get(k)
+            check(isinstance(v, int) and v >= 0, f"A1 totals.{k} int>=0", f"got {v!r}")
+        check(totals.get("all_customers", -1) >= totals.get("customers", -1),
+              "A1 all_customers >= customers",
+              f"all_customers={totals.get('all_customers')} customers={totals.get('customers')}")
+        check(totals.get("all_clients", -1) >= totals.get("clients", -1),
+              "A1 all_clients >= clients",
+              f"all_clients={totals.get('all_clients')} clients={totals.get('clients')}")
 
-    # 3) Demo customer login
-    r = login("demo@queuelive.com", "demo123")
-    ok = r.status_code == 200 and "access_token" in r.json()
-    log(ok, "3) demo customer login", f"status={r.status_code}")
-    if not ok: print(r.text); sys.exit(1)
-    demo_token = r.json()["access_token"]
-    demo_user = r.json()["user"]
+    r = requests.get(f"{API}/admin/analytics/growth", params={"granularity": "month"},
+                     headers=H(admin_tok), timeout=30)
+    check(r.status_code == 200, "A2 growth month status 200", f"got {r.status_code}")
+    if r.status_code == 200:
+        j = r.json()
+        check(len(j.get("buckets", [])) == 12, "A2 buckets length 12", f"got {len(j.get('buckets', []))}")
+        for a in ["new_customers", "new_clients", "appointments", "completed", "cancelled"]:
+            check(len(j.get(a, [])) == 12, f"A2 {a} length 12", f"got {len(j.get(a, []))}")
 
-    # 4) Register a new unique user and delete as admin
-    rand_email = f"reg_{uuid.uuid4().hex[:8]}@example.com"
-    r = requests.post(f"{BASE}/auth/register", json={
-        "email": rand_email,
-        "password": "regpass123",
-        "name": "Regression Tester",
-        "role": "customer",
-    }, timeout=30)
-    ok = r.status_code == 200
-    user_obj = None
-    if ok:
-        body = r.json()
-        user_obj = body.get("user")
-        # Validate all User fields (RegisterIn/User imports intact)
-        required_keys = {"user_id", "email", "name", "role", "created_at"}
-        ok = user_obj is not None and required_keys.issubset(user_obj.keys()) and user_obj["email"] == rand_email
-        log(ok, "4) register new user", f"user_id={user_obj.get('user_id') if user_obj else 'n/a'}, keys_ok={ok}")
-    else:
-        log(False, "4) register new user", f"status={r.status_code} body={r.text[:200]}")
+    r = requests.get(f"{API}/admin/analytics/growth", params={"granularity": "year"},
+                     headers=H(admin_tok), timeout=30)
+    check(r.status_code == 200, "A3 growth year status 200", f"got {r.status_code}")
+    if r.status_code == 200:
+        j = r.json()
+        check(len(j.get("buckets", [])) == 5, "A3 buckets length 5", f"got {len(j.get('buckets', []))}")
+        for a in ["new_customers", "new_clients", "appointments", "completed", "cancelled"]:
+            check(len(j.get(a, [])) == 5, f"A3 {a} length 5", f"got {len(j.get(a, []))}")
 
-    # Cleanup: delete the created user as admin
-    if user_obj:
-        uid = user_obj["user_id"]
-        r = requests.delete(f"{BASE}/admin/users/{uid}", headers=auth_headers(admin_token), timeout=30)
-        log(r.status_code == 200, f"4) cleanup DELETE user {uid}", f"status={r.status_code}")
+    r = requests.get(f"{API}/admin/analytics/growth", params={"granularity": "day", "days": 30},
+                     headers=H(doctor_tok), timeout=30)
+    check(r.status_code == 403, "A4 doctor growth -> 403", f"got {r.status_code} {r.text[:200]}")
 
-    # 7) Get slots for a future date on svc_demo_clinic (check shape and confirm availability for step 5)
-    # Try dates starting from tomorrow going forward
-    chosen_date = None
-    chosen_time = None
-    slots_shape_ok = False
-    for offset in range(1, 21):
-        d = (datetime.now(timezone.utc) + timedelta(days=offset)).strftime("%Y-%m-%d")
-        r = requests.get(f"{BASE}/services/svc_demo_clinic/slots?date={d}", timeout=30)
+
+def test_B_subscribed():
+    hdr()
+    r = requests.get(f"{API}/admin/subscribed", headers=H(admin_tok), timeout=30)
+    check(r.status_code == 200, "B1 subscribed admin 200", f"got {r.status_code} {r.text[:200]}")
+    rows = []
+    if r.status_code == 200:
+        j = r.json()
+        check("rows" in j and "as_of" in j, "B1 has rows + as_of", f"keys={list(j.keys())}")
+        rows = j.get("rows", [])
+        required = ["service_id", "name", "category", "provider_name", "location", "client_code",
+                    "status", "plan", "expires_at", "days_left", "trial_used",
+                    "owner_name", "owner_email", "owner_phone", "owner_address"]
+        missing_total = []
+        for i, row in enumerate(rows):
+            miss = [k for k in required if k not in row]
+            if miss:
+                missing_total.append((i, miss))
+        check(not missing_total,
+              f"B1 all rows contain required keys (rows={len(rows)})",
+              f"missing: {missing_total[:3]}")
+
+        rank = {"active": 0, "trial": 1, "expired": 2, "cancelled": 3, "none": 4}
+        statuses = [r0.get("status", "none") for r0 in rows]
+        ranks = [rank.get(s, 99) for s in statuses]
+        check(ranks == sorted(ranks), "B2 rows sorted active->trial->expired->cancelled->none",
+              f"statuses={statuses}")
+
+        active = [r0 for r0 in rows if r0.get("status") == "active"]
+        active_int_dl = [r0.get("days_left") for r0 in active if isinstance(r0.get("days_left"), int)]
+        check(active_int_dl == sorted(active_int_dl),
+              "B2 active rows days_left ASC",
+              f"days_left list={active_int_dl}")
+
+    r = requests.get(f"{API}/admin/subscribed", headers=H(doctor_tok), timeout=30)
+    check(r.status_code == 403, "B3 doctor subscribed -> 403", f"got {r.status_code} {r.text[:200]}")
+
+
+def test_C_csv():
+    hdr()
+    kinds = ["customers", "clients", "appointments", "subscribed", "growth"]
+    for kind in kinds:
+        r = requests.get(f"{API}/admin/export/{kind}.csv", headers=H(admin_tok), timeout=30)
+        check(r.status_code == 200, f"C-1 {kind}.csv admin 200", f"got {r.status_code} {r.text[:200]}")
         if r.status_code != 200:
             continue
-        js = r.json()
-        # Shape validation (confirms Service model wired via models.py)
-        shape_ok = all(k in js for k in ("date", "available", "slots")) and js.get("date") == d
-        if not js.get("available"):
-            continue
-        slots = js.get("slots", [])
-        # Check each slot has expected keys
-        if slots and all({"time", "available", "blocked", "booked", "capacity"}.issubset(s.keys()) for s in slots):
-            # find 10:00 if open, else first available
-            target = next((s for s in slots if s["time"] == "10:00" and s["available"]), None)
-            if not target:
-                target = next((s for s in slots if s["available"]), None)
-            if target:
-                chosen_date = d
-                chosen_time = target["time"]
-                slots_shape_ok = shape_ok
-                break
+        ctype = r.headers.get("Content-Type", "")
+        check(ctype.startswith("text/csv"), f"C-1 {kind}.csv Content-Type text/csv", f"got {ctype}")
+        cd = r.headers.get("Content-Disposition", "")
+        check("attachment" in cd and f"{kind}.csv" in cd,
+              f"C-1 {kind}.csv Content-Disposition attachment+filename",
+              f"got '{cd}'")
+        body = r.text
+        check(len(body) > 0, f"C-1 {kind}.csv body non-empty", f"len={len(body)}")
+        first = body.splitlines()[0] if body else ""
+        check("," in first, f"C-1 {kind}.csv header has commas", f"first='{first[:120]}'")
 
-    if chosen_date:
-        log(slots_shape_ok, "7) GET /services/svc_demo_clinic/slots shape", f"date={chosen_date}, picked_time={chosen_time}")
-    else:
-        log(False, "7) GET slots - find available date", "no available slots in next 20 days")
-        sys.exit(1)
+        r2 = requests.get(f"{API}/admin/export/{kind}.csv", headers=H(doctor_tok), timeout=30)
+        check(r2.status_code == 403, f"C-3 {kind}.csv doctor -> 403", f"got {r2.status_code} {r2.text[:200]}")
 
-    # Mark time for log scraping later (for step 6)
-    pre_book_ts = datetime.now(timezone.utc)
-
-    # 5) Customer books appointment for future date+time
-    body = {
-        "service_id": "svc_demo_clinic",
-        "scheduled_date": chosen_date,
-        "scheduled_time": chosen_time,
-    }
-    r = requests.post(f"{BASE}/appointments", json=body, headers=auth_headers(demo_token), timeout=30)
-    ok = r.status_code == 200
-    appt_id = None
-    if ok:
-        ap = r.json()
-        required = {"appointment_id", "service_id", "user_id", "user_name", "status",
-                    "position", "queue_number", "scheduled_date", "scheduled_time", "booked_at"}
-        ok = required.issubset(ap.keys()) and ap.get("scheduled_date") == chosen_date and ap.get("scheduled_time") == chosen_time
-        appt_id = ap.get("appointment_id")
-        log(ok, "5) POST /appointments shape", f"appt_id={appt_id} status={ap.get('status')} token={ap.get('queue_number')}")
-    else:
-        log(False, "5) POST /appointments", f"status={r.status_code} body={r.text[:300]}")
-
-    # 6) Check backend log for MOCK EMAIL after the booking
-    # Look at supervisor backend logs
-    import subprocess
-    try:
-        out = subprocess.run(
-            ["bash", "-lc", "tail -n 300 /var/log/supervisor/backend.*.log 2>/dev/null | grep -c '📧 \\[MOCK EMAIL\\]'"],
-            capture_output=True, text=True, timeout=15
-        )
-        count_str = out.stdout.strip().split("\n")[-1] if out.stdout else "0"
-        try:
-            count = int(count_str)
-        except Exception:
-            count = 0
-        log(count > 0, "6) MOCK EMAIL log entry present after booking", f"matches in last 300 lines = {count}")
-    except Exception as e:
-        log(False, "6) MOCK EMAIL log check", f"err={e}")
-
-    # Cleanup: cancel/delete appointment from step 5
-    if appt_id:
-        r = requests.delete(f"{BASE}/appointments/{appt_id}", headers=auth_headers(demo_token), timeout=30)
-        log(r.status_code == 200, f"5) cleanup DELETE appointment {appt_id}", f"status={r.status_code}")
-
-    # 8) Walk-in as doctor
-    body = {
-        "name": "Walk-in Regression Tester",
-        "phone": "+15550009999",
-        "scheduled_date": chosen_date,
-        "scheduled_time": chosen_time,
-    }
-    r = requests.post(f"{BASE}/services/svc_demo_clinic/walk-in", json=body, headers=auth_headers(doctor_token), timeout=30)
-    ok = r.status_code == 200
-    walk_id = None
-    if ok:
-        ap = r.json()
-        required = {"appointment_id", "service_id", "user_id", "user_name", "status", "queue_number",
-                    "scheduled_date", "scheduled_time", "booked_at"}
-        ok = required.issubset(ap.keys()) and ap.get("scheduled_date") == chosen_date
-        walk_id = ap.get("appointment_id")
-        log(ok, "8) POST walk-in as doctor", f"appt_id={walk_id} status={ap.get('status')} name={ap.get('user_name')}")
-    else:
-        log(False, "8) POST walk-in as doctor", f"status={r.status_code} body={r.text[:300]}")
-
-    # Cleanup walk-in
-    if walk_id:
-        r = requests.delete(f"{BASE}/appointments/{walk_id}", headers=auth_headers(doctor_token), timeout=30)
-        log(r.status_code == 200, f"8) cleanup DELETE walk-in {walk_id}", f"status={r.status_code}")
-
-    # Summary
-    passed = sum(1 for ok, _, _ in results if ok)
-    total = len(results)
-    print("\n" + "=" * 60)
-    print(f"SUMMARY: {passed}/{total} checks passed")
-    print("=" * 60)
-    for ok, name, detail in results:
-        tag = "✅" if ok else "❌"
-        print(f"  {tag} {name} {('- ' + detail) if detail else ''}")
-    sys.exit(0 if passed == total else 1)
+    r = requests.get(f"{API}/admin/export/growth.csv", params={"granularity": "month"},
+                     headers=H(admin_tok), timeout=30)
+    check(r.status_code == 200, "C-2 growth.csv?granularity=month admin 200", f"got {r.status_code} {r.text[:200]}")
+    if r.status_code == 200:
+        ctype = r.headers.get("Content-Type", "")
+        check(ctype.startswith("text/csv"), "C-2 growth.csv month Content-Type text/csv", f"got {ctype}")
+        body = r.text
+        lines = [ln for ln in body.splitlines() if ln != ""]
+        check(len(lines) == 13, "C-2 growth.csv month has 1 header + 12 data rows",
+              f"got {len(lines)} non-empty lines")
 
 
-if __name__ == "__main__":
-    main()
+def test_D_regression():
+    hdr()
+    r = requests.post(f"{API}/auth/login", json={"email": ADMIN[0], "password": ADMIN[1]}, timeout=30)
+    check(r.status_code == 200, "D1 admin login 200", f"got {r.status_code}")
+    r = requests.post(f"{API}/auth/login", json={"email": DOCTOR[0], "password": DOCTOR[1]}, timeout=30)
+    check(r.status_code == 200, "D1 doctor login 200", f"got {r.status_code}")
+
+    r = requests.get(f"{API}/admin/stats", headers=H(admin_tok), timeout=30)
+    check(r.status_code == 200, "D2 admin/stats 200", f"got {r.status_code}")
+
+    r = requests.get(f"{API}/admin/clients/live", headers=H(admin_tok), timeout=30)
+    check(r.status_code == 200, "D3 admin/clients/live 200", f"got {r.status_code} {r.text[:200]}")
+
+
+test_A_growth()
+test_B_subscribed()
+test_C_csv()
+test_D_regression()
+
+print("\n" + "=" * 60)
+print(f"PASS: {len(PASS)}  FAIL: {len(FAIL)}")
+if FAIL:
+    print("\nFAILURES:")
+    for l, d in FAIL:
+        print(f"  FAIL {l}: {d}")
+    sys.exit(1)
+else:
+    print("All checks passed.")
+    sys.exit(0)

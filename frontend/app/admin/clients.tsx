@@ -3,9 +3,10 @@ import { View, Text, StyleSheet, FlatList, TouchableOpacity, TextInput, Alert, A
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { apiRequest, useAuth } from '../../auth';
+import { apiRequest, useAuth, BACKEND } from '../../auth';
 import { COLORS, SPACING, RADIUS } from '../../theme';
 import UserEditorModal, { AdminUserRecord } from '../../components/UserEditorModal';
+import { downloadAdminCsv } from '../../utils/csvExport';
 
 export default function AdminClientsScreen() {
   return <UserListScreen role="staff" headerTitle="Clients" headerSub="Service providers" createLabel="Add client" />;
@@ -60,6 +61,14 @@ export function UserListScreen({ role, headerTitle, headerSub, createLabel }: { 
           <Text style={styles.sub}>{headerSub} · {users.length}</Text>
         </View>
         <TouchableOpacity
+          style={styles.exportBtn}
+          testID={`admin-export-${role}`}
+          onPress={() => downloadAdminCsv(role === 'staff' ? 'clients' : 'customers', token, BACKEND)}
+        >
+          <Ionicons name="download-outline" size={16} color={COLORS.accent} />
+          <Text style={styles.exportText}>Excel</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
           style={styles.addBtn}
           testID="admin-add-user"
           onPress={() => { setEditorMode('create'); setEditorInitial({ role }); setEditorVisible(true); }}
@@ -107,8 +116,9 @@ export function UserListScreen({ role, headerTitle, headerSub, createLabel }: { 
                 testID={`admin-open-${role}-${item.user_id}`}
               >
                 <Text style={styles.name}>{item.name}</Text>
-                <Text style={styles.meta}>{item.email}</Text>
+                <Text style={styles.meta}>✉️ {item.email}</Text>
                 {item.phone ? <Text style={styles.meta}>📞 {item.phone}</Text> : null}
+                {item.address ? <Text style={styles.meta} numberOfLines={2}>📍 {item.address}</Text> : null}
                 {role === 'staff' && (item as any).service_name ? (
                   <Text style={[styles.meta, { color: COLORS.accent }]}>
                     🏢 {(item as any).service_name} · {(item as any).service_category}
@@ -153,6 +163,8 @@ const styles = StyleSheet.create({
   sub: { fontSize: 12, color: COLORS.textMuted, marginTop: 2 },
   addBtn: { flexDirection: 'row', gap: 6, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 999, backgroundColor: COLORS.primary, alignItems: 'center' },
   addText: { color: '#fff', fontSize: 12, fontWeight: '700' },
+  exportBtn: { flexDirection: 'row', gap: 4, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 999, borderWidth: 1, borderColor: COLORS.accent + '44', backgroundColor: COLORS.accent + '1A', alignItems: 'center' },
+  exportText: { color: COLORS.accent, fontSize: 11, fontWeight: '700' },
   searchRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginHorizontal: SPACING.lg, paddingHorizontal: 12, borderRadius: 10, backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border },
   searchInput: { flex: 1, paddingVertical: 10, fontSize: 14, color: COLORS.primary },
   empty: { textAlign: 'center', color: COLORS.textMuted, fontStyle: 'italic', marginTop: 60 },

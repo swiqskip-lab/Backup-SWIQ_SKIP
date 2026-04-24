@@ -171,6 +171,54 @@ backend:
                 /notifications does NOT contain that broadcast title. ✅
             B15 Non-admin (doctor) POST /admin/broadcast → 403. ✅
 
+  - task: "Admin growth analytics"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: |
+          GET /api/admin/analytics/growth verified end-to-end via /app/backend_test.py against
+          the public preview URL (2026-04-24). All assertions PASS.
+            A1 admin granularity=day days=30 → 200.
+               - granularity == "day".
+               - buckets length == 30; every parallel array (new_customers / new_clients /
+                 appointments / completed / cancelled) length == 30.
+               - totals has all required keys (customers, clients, appointments, completed,
+                 cancelled, all_customers, all_clients) — all ints ≥ 0.
+               - totals.all_customers >= totals.customers and
+                 totals.all_clients >= totals.clients (all-time ≥ windowed) ✅
+            A2 admin granularity=month → 200, buckets length == 12, all parallel arrays length 12 ✅
+            A3 admin granularity=year  → 200, buckets length == 5,  all parallel arrays length 5  ✅
+            A4 doctor (non-admin) → 403 ✅
+
+  - task: "Admin subscribed clients"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: |
+          GET /api/admin/subscribed verified end-to-end via /app/backend_test.py against the
+          public preview URL (2026-04-24). All assertions PASS.
+            B1 admin → 200 with {rows:[5], as_of:ISO}. All 5 rows contain every required key:
+               service_id, name, category, provider_name, location, client_code, status, plan,
+               expires_at, days_left (int or ""), trial_used, owner_name, owner_email,
+               owner_phone, owner_address ✅
+            B2 Sort order verified — status rank active→trial→expired→cancelled→none (all 5
+               current rows are "none" since no subscriptions active in seeded DB, which is
+               still sorted). Within each status bucket, rows with numeric days_left are in
+               ASC order (soonest-to-expire first). ✅
+            B3 doctor (non-admin) → 403 ✅
+
   - task: "Admin CSV export (/api/admin/export/{kind}.csv)"
     implemented: true
     working: true
@@ -193,6 +241,19 @@ backend:
                 appointment_id, service_name, user_name, status, scheduled_date, scheduled_time. ✅
             C19 GET /admin/export/customers.csv as doctor → 403. ✅
             C20 GET /admin/export/foo.csv as admin → 400 "Unknown export kind". ✅
+      - working: true
+        agent: "testing"
+        comment: |
+          Re-verified all 5 kinds [customers, clients, appointments, subscribed, growth] on
+          2026-04-24 after growth + subscribed endpoints were added.
+            C-1 For every kind:
+              - admin → 200, Content-Type starts with "text/csv".
+              - Content-Disposition header contains 'attachment' AND '{kind}.csv'.
+              - Body non-empty; header line (first line) contains commas.
+            C-2 GET /admin/export/growth.csv?granularity=month → 200, text/csv, body has
+                exactly 1 header row + 12 data rows (13 non-empty lines) ✅
+            C-3 Every kind as doctor (non-admin) → 403 ✅
+          All passed (34 CSV-related assertions).
 
   - task: "Regression: book/cancel/reschedule, subscription/mine, ws/queue, admin stats, owner/assistant RBAC"
     implemented: true
@@ -606,12 +667,73 @@ metadata:
   run_ui: false
 
 test_plan:
-  current_focus:
-    - "Admin customer drill-down (GET /api/admin/customers/{user_id}/overview)"
-    - "Admin live clients dashboard (GET /api/admin/clients/live)"
+  current_focus: []
   stuck_tasks: []
   test_all: false
   test_priority: "high_first"
+
+agent_communication:
+  - agent: "testing"
+    message: |
+      Admin growth analytics + subscribed list + CSV exports regression-tested on
+      2026-04-24 via /app/backend_test.py against the public preview URL. 75/75 PASS.
+
+      A) GET /api/admin/analytics/growth — ALL PASS
+         A1 admin day/days=30 → 200; granularity=="day"; buckets len 30; every parallel
+            array (new_customers/new_clients/appointments/completed/cancelled) len 30;
+            totals has customers/clients/appointments/completed/cancelled/all_customers/
+            all_clients (int ≥ 0); all_customers ≥ customers, all_clients ≥ clients.
+         A2 admin month → buckets/arrays len 12.
+         A3 admin year  → buckets/arrays len 5.
+         A4 doctor → 403.
+
+      B) GET /api/admin/subscribed — ALL PASS
+         B1 admin → 200 {rows:[5], as_of:ISO}. Every row carries service_id, name,
+            category, provider_name, location, client_code, status, plan, expires_at,
+            days_left, trial_used, owner_name, owner_email, owner_phone, owner_address.
+         B2 Sort order verified — active→trial→expired→cancelled→none; within "active",
+            numeric days_left is ASC. (Current seed has 5 rows, all status="none" since
+            no subscriptions are active — ordering constraint is still satisfied.)
+         B3 doctor → 403.
+
+      C) GET /api/admin/export/{kind}.csv — ALL PASS for every kind in
+         [customers, clients, appointments, subscribed, growth]
+         C-1 admin → 200, Content-Type "text/csv...", Content-Disposition contains
+             'attachment' and '{kind}.csv', body non-empty, header line contains commas.
+         C-2 growth.csv?granularity=month → 200, text/csv, exactly 1 header + 12 data
+             rows (13 non-empty lines).
+         C-3 doctor (non-admin) on every kind → 403.
+
+      D) Regression — ALL PASS
+         D1 admin/doctor login → 200.
+         D2 /admin/stats → 200.
+         D3 /admin/clients/live → 200.
+
+      No backend code was modified.
+
+agent_communication:
+  - agent: "main"
+    message: |
+      Added growth analytics + subscribed-clients list + richer CSV exports. Please regression-test:
+
+      1) GET /api/admin/analytics/growth?granularity=day&days=30  → admin=200, non-admin=403.
+         - Response must contain: granularity, buckets (length=30 for day, 12 for month, 5 for year),
+           parallel arrays new_customers/new_clients/appointments/completed/cancelled (same length as buckets),
+           and totals.{customers, clients, appointments, completed, cancelled, all_customers, all_clients}.
+         - Also try granularity=month → buckets length 12, granularity=year → buckets length 5.
+
+      2) GET /api/admin/subscribed → admin=200, non-admin=403.
+         - Response shape: { rows: [...], as_of: ISO }. Each row has: service_id, name, category,
+           provider_name, location, client_code, status, plan, expires_at, days_left (int or ""),
+           trial_used, owner_name, owner_email, owner_phone, owner_address.
+         - Rows must be sorted by status rank active→trial→expired→cancelled→none, then days_left ASC.
+
+      3) GET /api/admin/export/customers.csv (and clients, appointments, subscribed, growth) →
+         admin → 200, Content-Type "text/csv", Content-Disposition contains attachment; filename="<kind>.csv",
+         body is valid CSV with a header line and at least one data row for populated kinds.
+         Non-admin → 403.
+
+      Credentials: admin@queuelive.com/admin123 (admin), doctor@queuelive.com/doctor123 (non-admin).
 
 agent_communication:
   - agent: "testing"

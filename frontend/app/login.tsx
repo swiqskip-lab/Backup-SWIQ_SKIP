@@ -20,8 +20,8 @@ import SwiqLogo from '../components/SwiqLogo';
 export default function Login() {
   const { login } = useAuth();
   const router = useRouter();
-  const [email, setEmail] = useState('demo@queuelive.com');
-  const [password, setPassword] = useState('demo123');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -47,7 +47,7 @@ export default function Login() {
         <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
           <View style={styles.header}>
             <SwiqLogo size="xl" shadow testID="login-brand-logo" />
-            <Text style={styles.subtitle}>Skip the wait · Your live queue, anywhere.</Text>
+            <Text style={styles.subtitle}>Skip the wait · Live your queue</Text>
           </View>
 
           <View style={styles.card}>
@@ -93,14 +93,6 @@ export default function Login() {
                 <Text style={styles.linkText}>New here? Create an account</Text>
               </TouchableOpacity>
             </Link>
-          </View>
-
-          <View style={styles.demoBox}>
-            <Text style={styles.demoTitle}>Demo accounts</Text>
-            <Text style={styles.demoText}>Customer: demo@queuelive.com / demo123</Text>
-            <Text style={styles.demoText}>Doctor: doctor@queuelive.com / doctor123</Text>
-            <Text style={styles.demoText}>Stylist: stylist@queuelive.com / stylist123</Text>
-            <Text style={styles.demoText}>Admin: admin@queuelive.com / admin123</Text>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>

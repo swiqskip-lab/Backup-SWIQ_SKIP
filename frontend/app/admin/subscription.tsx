@@ -6,8 +6,9 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter, useFocusEffect } from 'expo-router';
-import { apiRequest, useAuth } from '../../auth';
+import { apiRequest, useAuth, BACKEND } from '../../auth';
 import { COLORS, SPACING, RADIUS } from '../../theme';
+import { downloadAdminCsv } from '../../utils/csvExport';
 
 type Plan = { price: number; discount_pct: number; enabled: boolean };
 type Config = {
@@ -26,18 +27,22 @@ export default function AdminSubscription() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [subs, setSubs] = useState<any[]>([]);
+  const [subscribedRows, setSubscribedRows] = useState<any[]>([]);
+  const [subQuery, setSubQuery] = useState('');
   const [promos, setPromos] = useState<any[]>([]);
   const [promoCode, setPromoCode] = useState('');
   const [promoDisc, setPromoDisc] = useState('10');
 
   const load = async () => {
     try {
-      const [c, s, p] = await Promise.all([
+      const [c, s, p, sc] = await Promise.all([
         apiRequest('/admin/subscription/config', { method: 'GET' }, token),
         apiRequest('/admin/subscriptions', { method: 'GET' }, token),
         apiRequest('/admin/promos', { method: 'GET' }, token),
+        apiRequest('/admin/subscribed', { method: 'GET' }, token).catch(() => ({ rows: [] })),
       ]);
       setCfg(c); setSubs(s || []); setPromos(p || []);
+      setSubscribedRows(sc?.rows || []);
     } catch (e: any) {
       Alert.alert('Error', e.message);
     } finally { setLoading(false); }
@@ -221,20 +226,6 @@ export default function AdminSubscription() {
             );
           })}
 
-          <Text style={styles.section}>BANK / UPI FOR RECEIVING PAYMENTS</Text>
-          <View style={styles.card}>
-            <Text style={styles.label}>ACCOUNT HOLDER</Text>
-            <TextInput testID="admin-bank-holder" value={cfg.bank_details.account_holder} onChangeText={(t) => patchBank('account_holder', t)} style={styles.input} placeholder="Your name" placeholderTextColor={COLORS.textMuted} />
-            <Text style={styles.label}>ACCOUNT NUMBER</Text>
-            <TextInput testID="admin-bank-acc" value={cfg.bank_details.account_number} onChangeText={(t) => patchBank('account_number', t)} style={styles.input} placeholder="1234 5678 9012" placeholderTextColor={COLORS.textMuted} keyboardType="numeric" />
-            <Text style={styles.label}>IFSC</Text>
-            <TextInput testID="admin-bank-ifsc" value={cfg.bank_details.ifsc} onChangeText={(t) => patchBank('ifsc', t.toUpperCase())} style={styles.input} placeholder="HDFC0001234" placeholderTextColor={COLORS.textMuted} autoCapitalize="characters" />
-            <Text style={styles.label}>BANK NAME</Text>
-            <TextInput testID="admin-bank-name" value={cfg.bank_details.bank_name} onChangeText={(t) => patchBank('bank_name', t)} style={styles.input} placeholder="HDFC Bank" placeholderTextColor={COLORS.textMuted} />
-            <Text style={styles.label}>UPI ID</Text>
-            <TextInput testID="admin-bank-upi" value={cfg.bank_details.upi_id} onChangeText={(t) => patchBank('upi_id', t)} style={styles.input} placeholder="admin@upi" placeholderTextColor={COLORS.textMuted} autoCapitalize="none" />
-          </View>
-
           <Text style={styles.section}>PROMO CODES</Text>
           <View style={styles.card}>
             <View style={styles.row2}>
@@ -266,30 +257,108 @@ export default function AdminSubscription() {
             {saving ? <ActivityIndicator color="#fff" /> : <Text style={styles.saveText}>Save configuration</Text>}
           </TouchableOpacity>
 
-          <Text style={styles.section}>CLIENT SUBSCRIPTIONS ({subs.length})</Text>
-          {subs.length === 0 ? (
-            <Text style={styles.empty}>No subscriptions yet. Clients appear here automatically after trial starts.</Text>
-          ) : subs.map((s) => (
-            <View key={s.subscription_id} style={styles.subCard}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.subName}>{s.user_name || s.user_email}</Text>
-                <Text style={styles.subMeta}>{s.service_name || s.user_email}</Text>
-                <View style={styles.subBadgeRow}>
-                  <View style={[styles.subBadge, s.status === 'active' && { backgroundColor: '#E0F7E9' }, s.status === 'trial' && { backgroundColor: '#FFF3D6' }, s.status === 'expired' && { backgroundColor: COLORS.statusDelayedBg }]}>
-                    <Text style={[styles.subBadgeText, s.status === 'active' && { color: '#1F6B3A' }, s.status === 'trial' && { color: '#8B6B00' }, s.status === 'expired' && { color: COLORS.statusDelayed }]}>
-                      {String(s.status).toUpperCase()}
-                    </Text>
+          <View style={styles.subSectionHead}>
+            <Text style={[styles.section, { marginTop: 0 }]}>SUBSCRIBED CLIENTS ({subscribedRows.length})</Text>
+            <TouchableOpacity
+              testID="admin-subscribed-export"
+              onPress={() => downloadAdminCsv('subscribed', token, BACKEND)}
+              style={styles.exportPill}
+            >
+              <Ionicons name="download-outline" size={14} color={COLORS.accent} />
+              <Text style={styles.exportPillText}>Export Excel</Text>
+            </TouchableOpacity>
+          </View>
+          <TextInput
+            testID="admin-subscribed-search"
+            value={subQuery}
+            onChangeText={setSubQuery}
+            placeholder="Search by name, email, phone, client code…"
+            placeholderTextColor={COLORS.textMuted}
+            style={styles.input}
+          />
+
+          {(() => {
+            const q = subQuery.trim().toLowerCase();
+            const filtered = q
+              ? subscribedRows.filter((r) =>
+                  [r.name, r.owner_name, r.owner_email, r.owner_phone, r.client_code, r.category]
+                    .some((f) => String(f || '').toLowerCase().includes(q)))
+              : subscribedRows;
+            if (filtered.length === 0) {
+              return <Text style={styles.empty}>No subscribed clients found.</Text>;
+            }
+            return filtered.map((r) => {
+              const d = typeof r.days_left === 'number' ? r.days_left : null;
+              const urgent = d !== null && d <= 7;
+              const warning = d !== null && d > 7 && d <= 30;
+              const chipBg =
+                r.status === 'active' ? COLORS.statusRunningBg :
+                r.status === 'trial' ? COLORS.statusPausedBg :
+                r.status === 'expired' ? COLORS.statusDelayedBg : COLORS.surfaceMuted;
+              const chipFg =
+                r.status === 'active' ? COLORS.statusRunning :
+                r.status === 'trial' ? COLORS.statusPaused :
+                r.status === 'expired' ? COLORS.statusDelayed : COLORS.textMuted;
+              return (
+                <TouchableOpacity
+                  key={r.service_id}
+                  testID={`subscribed-${r.service_id}`}
+                  onPress={() => router.push(`/admin/client/${r.service_id}`)}
+                  style={styles.subscribedCard}
+                  activeOpacity={0.7}
+                >
+                  <View style={styles.subscribedHead}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.subscribedName} numberOfLines={1}>{r.name}</Text>
+                      <Text style={styles.subscribedSub} numberOfLines={1}>
+                        {(r.category || '').toUpperCase()} · {r.provider_name || r.owner_name}
+                      </Text>
+                    </View>
+                    <View style={[styles.statusChip, { backgroundColor: chipBg }]}>
+                      <Text style={[styles.statusChipText, { color: chipFg }]}>
+                        {String(r.status || 'none').toUpperCase()}
+                      </Text>
+                    </View>
                   </View>
-                  {s.plan ? <Text style={styles.subPlan}>{s.plan}</Text> : null}
-                  {s.days_left ? <Text style={styles.subDays}>{s.days_left}d left</Text> : null}
-                </View>
-              </View>
-              <TouchableOpacity testID={`admin-sub-extend-${s.subscription_id}`} onPress={() => extendSub(s.subscription_id)} style={styles.extendBtn}>
-                <Ionicons name="add" size={14} color={COLORS.primary} />
-                <Text style={styles.extendText}>+7d</Text>
-              </TouchableOpacity>
-            </View>
-          ))}
+
+                  <View style={styles.subscribedMetaRow}>
+                    {r.plan ? (
+                      <View style={styles.metaPill}><Text style={styles.metaPillText}>{String(r.plan).toUpperCase()}</Text></View>
+                    ) : null}
+                    {d !== null ? (
+                      <View style={[styles.daysPill,
+                        urgent && { backgroundColor: COLORS.statusDelayedBg, borderColor: COLORS.statusDelayed + '55' },
+                        warning && { backgroundColor: COLORS.statusPausedBg, borderColor: COLORS.statusPaused + '55' },
+                      ]}>
+                        <Ionicons
+                          name={urgent ? 'warning-outline' : 'time-outline'}
+                          size={12}
+                          color={urgent ? COLORS.statusDelayed : warning ? COLORS.statusPaused : COLORS.statusRunning}
+                        />
+                        <Text style={[styles.daysPillText,
+                          urgent && { color: COLORS.statusDelayed },
+                          warning && { color: COLORS.statusPaused },
+                        ]}>{d < 0 ? `expired ${Math.abs(d)}d ago` : `${d}d left`}</Text>
+                      </View>
+                    ) : null}
+                    {r.client_code ? (
+                      <View style={styles.metaPill}><Text style={styles.metaPillText}>#{r.client_code}</Text></View>
+                    ) : null}
+                  </View>
+
+                  {/* Contact info */}
+                  {r.owner_name || r.owner_email || r.owner_phone ? (
+                    <View style={styles.contactBox}>
+                      {r.owner_name ? <Text style={styles.contactLine}>👤 {r.owner_name}</Text> : null}
+                      {r.owner_email ? <Text style={styles.contactLine}>✉️ {r.owner_email}</Text> : null}
+                      {r.owner_phone ? <Text style={styles.contactLine}>📞 {r.owner_phone}</Text> : null}
+                      {r.owner_address ? <Text style={styles.contactLine} numberOfLines={2}>📍 {r.owner_address}</Text> : null}
+                    </View>
+                  ) : null}
+                </TouchableOpacity>
+              );
+            });
+          })()}
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -337,4 +406,20 @@ const styles = StyleSheet.create({
   subDays: { fontSize: 11, color: COLORS.accent, fontWeight: '700' },
   extendBtn: { flexDirection: 'row', alignItems: 'center', gap: 2, paddingHorizontal: 10, paddingVertical: 6, borderWidth: 1, borderColor: COLORS.border, borderRadius: RADIUS.pill, backgroundColor: COLORS.surfaceMuted },
   extendText: { fontSize: 11, color: COLORS.primary, fontWeight: '700' },
+  subSectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: SPACING.md },
+  exportPill: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 6, borderRadius: RADIUS.pill, backgroundColor: COLORS.accent + '1A', borderWidth: 1, borderColor: COLORS.accent + '44' },
+  exportPillText: { fontSize: 11, color: COLORS.accent, fontWeight: '700' },
+  subscribedCard: { padding: SPACING.md, backgroundColor: COLORS.surface, borderRadius: RADIUS.card, borderWidth: 1, borderColor: COLORS.border, gap: SPACING.sm },
+  subscribedHead: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm },
+  subscribedName: { fontSize: 15, fontWeight: '700', color: COLORS.primary },
+  subscribedSub: { fontSize: 11, color: COLORS.textMuted, marginTop: 2, letterSpacing: 0.3 },
+  statusChip: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: RADIUS.pill },
+  statusChipText: { fontSize: 10, fontWeight: '800', letterSpacing: 0.8 },
+  subscribedMetaRow: { flexDirection: 'row', gap: 6, flexWrap: 'wrap' },
+  metaPill: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: RADIUS.pill, backgroundColor: COLORS.surfaceMuted, borderWidth: 1, borderColor: COLORS.border },
+  metaPillText: { fontSize: 10, fontWeight: '700', color: COLORS.textMuted, letterSpacing: 0.3 },
+  daysPill: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 4, borderRadius: RADIUS.pill, backgroundColor: COLORS.statusRunningBg, borderWidth: 1, borderColor: COLORS.statusRunning + '55' },
+  daysPillText: { fontSize: 11, fontWeight: '700', color: COLORS.statusRunning },
+  contactBox: { padding: 8, borderRadius: RADIUS.input, backgroundColor: COLORS.surfaceMuted, gap: 2 },
+  contactLine: { fontSize: 11, color: COLORS.textMain },
 });

@@ -114,7 +114,7 @@ export default function SplashScreen() {
       {/* Caption pill */}
       <View style={styles.pill}>
         <View style={styles.pillDot} />
-        <Text style={styles.pillText}>SKIP THE WAIT · LIVE QUEUE</Text>
+        <Text style={styles.pillText}>SKIP THE WAIT · LIVE YOUR QUEUE</Text>
       </View>
 
       {/* Loader dots */}

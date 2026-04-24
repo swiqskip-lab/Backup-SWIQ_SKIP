@@ -106,6 +106,12 @@ export default function AdminDashboard() {
         {/* Dashboard quick-actions (icon grid) */}
         <Text style={styles.sectionLabel}>QUICK ACTIONS</Text>
         <View style={styles.quickRow}>
+          <TouchableOpacity style={styles.quick} onPress={() => router.push('/admin/growth')} testID="quick-growth">
+            <View style={[styles.quickIconBox, { backgroundColor: COLORS.statusRunning + '1A' }]}>
+              <Ionicons name="bar-chart" size={22} color={COLORS.statusRunning} />
+            </View>
+            <Text style={styles.quickText}>Growth</Text>
+          </TouchableOpacity>
           <TouchableOpacity style={styles.quick} onPress={() => router.push('/admin/clients')} testID="quick-clients">
             <View style={[styles.quickIconBox, { backgroundColor: COLORS.accent + '1A' }]}>
               <Ionicons name="briefcase" size={22} color={COLORS.accent} />

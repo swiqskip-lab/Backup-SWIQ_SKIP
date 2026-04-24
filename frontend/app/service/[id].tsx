@@ -560,17 +560,3 @@ const styles = StyleSheet.create({
   successTitle: { fontSize: 22, fontWeight: '600', color: COLORS.primary, marginBottom: 4 },
   successSub: { fontSize: 14, color: COLORS.textMuted, textAlign: 'center' },
 });
-cessCard: {
-    backgroundColor: COLORS.surface, borderRadius: 28,
-    padding: SPACING.xl, alignItems: 'center',
-    maxWidth: 320, width: '80%',
-  },
-  successIcon: {
-    width: 96, height: 96, borderRadius: 48,
-    backgroundColor: COLORS.statusRunning,
-    alignItems: 'center', justifyContent: 'center',
-    marginBottom: SPACING.md,
-  },
-  successTitle: { fontSize: 22, fontWeight: '600', color: COLORS.primary, marginBottom: 4 },
-  successSub: { fontSize: 14, color: COLORS.textMuted, textAlign: 'center' },
-});

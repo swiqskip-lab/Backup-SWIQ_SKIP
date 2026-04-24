@@ -348,13 +348,6 @@ export default function StaffDashboard() {
           <NotificationBell />
         </View>
 
-        {!isOwner ? (
-          <View style={styles.viewOnlyBanner} testID="staff-view-only-banner">
-            <Ionicons name="eye-outline" size={14} color="#8B6B00" />
-            <Text style={styles.viewOnlyText}>View-only mode · Assistant accounts can browse stats but cannot edit or operate the queue</Text>
-          </View>
-        ) : null}
-
         {/* HERO STAT TILES (Today at-a-glance) */}
         {stats ? (
           <View style={styles.heroStatRow} testID="staff-hero-stats">
@@ -478,9 +471,8 @@ export default function StaffDashboard() {
           </View>
         ) : null}
 
-        {isOwner ? (
-          <View style={styles.statusSwitcher}>
-            {(['running', 'paused', 'closed'] as const).map((s) => {
+        <View style={styles.statusSwitcher}>
+          {(['running', 'paused', 'closed'] as const).map((s) => {
             const COLOR_MAP: Record<string, string> = {
               running: COLORS.statusRunning,  // green
               paused: COLORS.statusPaused,    // orange
@@ -510,8 +502,7 @@ export default function StaffDashboard() {
               </TouchableOpacity>
             );
           })}
-          </View>
-        ) : null}
+        </View>
 
         <View style={styles.nowCard}>
           <Text style={styles.nowLabel}>NOW SERVING</Text>
@@ -523,39 +514,37 @@ export default function StaffDashboard() {
           ) : (
             <Text style={styles.nowIdle}>— idle —</Text>
           )}
-          {isOwner ? (
-            <View style={styles.nowActions}>
-              {nowServing ? (
-                <>
-                  <TouchableOpacity
-                    testID="staff-complete-btn"
-                    style={[styles.actionBtn, { backgroundColor: COLORS.statusRunning }]}
-                    onPress={() => completeOrSkip(nowServing.appointment_id, 'complete')}
-                  >
-                    <Ionicons name="checkmark" size={16} color="#fff" />
-                    <Text style={styles.actionText}>Complete</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    testID="staff-skip-btn"
-                    style={[styles.actionBtn, { backgroundColor: COLORS.statusPaused }]}
-                    onPress={() => completeOrSkip(nowServing.appointment_id, 'skip')}
-                  >
-                    <Ionicons name="play-skip-forward" size={16} color="#fff" />
-                    <Text style={styles.actionText}>Skip</Text>
-                  </TouchableOpacity>
-                </>
-              ) : null}
-              <TouchableOpacity
-                testID="staff-call-next-btn"
-                style={[styles.actionBtn, { backgroundColor: COLORS.primary, flex: 1 }]}
-                onPress={callNext}
-                disabled={working || waiting.length === 0}
-              >
-                <Ionicons name="arrow-forward" size={16} color="#fff" />
-                <Text style={styles.actionText}>Call next</Text>
-              </TouchableOpacity>
-            </View>
-          ) : null}
+          <View style={styles.nowActions}>
+            {nowServing ? (
+              <>
+                <TouchableOpacity
+                  testID="staff-complete-btn"
+                  style={[styles.actionBtn, { backgroundColor: COLORS.statusRunning }]}
+                  onPress={() => completeOrSkip(nowServing.appointment_id, 'complete')}
+                >
+                  <Ionicons name="checkmark" size={16} color="#fff" />
+                  <Text style={styles.actionText}>Complete</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  testID="staff-skip-btn"
+                  style={[styles.actionBtn, { backgroundColor: COLORS.statusPaused }]}
+                  onPress={() => completeOrSkip(nowServing.appointment_id, 'skip')}
+                >
+                  <Ionicons name="play-skip-forward" size={16} color="#fff" />
+                  <Text style={styles.actionText}>Skip</Text>
+                </TouchableOpacity>
+              </>
+            ) : null}
+            <TouchableOpacity
+              testID="staff-call-next-btn"
+              style={[styles.actionBtn, { backgroundColor: COLORS.primary, flex: 1 }]}
+              onPress={callNext}
+              disabled={working || waiting.length === 0}
+            >
+              <Ionicons name="arrow-forward" size={16} color="#fff" />
+              <Text style={styles.actionText}>Call next</Text>
+            </TouchableOpacity>
+          </View>
         </View>
 
         <Text style={styles.sectionTitle}>BOOKINGS · {bookingsDate}</Text>
@@ -653,16 +642,14 @@ export default function StaffDashboard() {
           <Text style={styles.sectionTitle}>
             WAITING ({waiting.length})
           </Text>
-          {isOwner ? (
-            <TouchableOpacity
-              testID="staff-walkin-btn"
-              style={styles.walkInBtn}
-              onPress={() => setWalkInModal(true)}
-            >
-              <Ionicons name="person-add-outline" size={14} color={COLORS.primary} />
-              <Text style={styles.walkInText}>Add walk-in</Text>
-            </TouchableOpacity>
-          ) : null}
+          <TouchableOpacity
+            testID="staff-walkin-btn"
+            style={styles.walkInBtn}
+            onPress={() => setWalkInModal(true)}
+          >
+            <Ionicons name="person-add-outline" size={14} color={COLORS.primary} />
+            <Text style={styles.walkInText}>Add walk-in</Text>
+          </TouchableOpacity>
         </View>
         {waiting.length === 0 ? (
           <View style={styles.emptyBox}><Text style={styles.emptyText}>Queue is empty</Text></View>
@@ -960,7 +947,6 @@ export default function StaffDashboard() {
               { label: 'Staff Activity Log', icon: 'time-outline', show: isOwner, action: () => router.push('/staff/activity') },
               { label: 'Subscription', icon: 'card-outline', show: isOwner && !!subMeta?.enabled, action: () => router.push('/subscription') },
               { label: 'Notifications', icon: 'notifications-outline', show: true, action: () => router.push('/notifications') },
-              { label: 'Profile', icon: 'person-outline', show: true, action: () => router.push('/(tabs)/profile') },
               { label: 'Log out', icon: 'log-out-outline', show: true, danger: true, action: () => { logout(); } },
             ].filter((i) => i.show).map((item) => (
               <TouchableOpacity

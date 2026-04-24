@@ -94,6 +94,8 @@ export default function Discover() {
     const map: any = {
       running: { bg: COLORS.statusRunningBg, fg: COLORS.statusRunning, label: 'Open' },
       paused: { bg: COLORS.statusPausedBg, fg: COLORS.statusPaused, label: 'Paused' },
+      closed: { bg: COLORS.statusDelayedBg, fg: COLORS.statusDelayed, label: 'Offline' },
+      paused: { bg: COLORS.statusPausedBg, fg: COLORS.statusPaused, label: 'Paused' },
       closed: { bg: COLORS.statusDelayedBg, fg: COLORS.statusDelayed, label: 'Closed' },
     };
     return map[s] || map.running;
@@ -144,7 +146,7 @@ export default function Discover() {
               {active.position === 1 ? (
                 <>
                   <Text style={[styles.activeCaption, { color: '#FFE680' }]}>🎉 YOU'RE #1 · UP NEXT</Text>
-                  <Text style={[styles.activeTitle, { fontSize: 28 }]}>Get ready!</Text>
+                  <Text style={[styles.activeTitle, { fontSize: 28 }]}>Token #{active.queue_number ?? '—'}</Text>
                   <Text style={styles.activeSub}>
                     {active.service_name} · ~{active.eta_minutes} min waiting time
                   </Text>
@@ -152,12 +154,12 @@ export default function Discover() {
               ) : active.position === 0 ? (
                 <>
                   <Text style={styles.activeCaption}>IT'S YOUR TURN</Text>
-                  <Text style={styles.activeTitle}>Now Serving</Text>
+                  <Text style={styles.activeTitle}>Token #{active.queue_number ?? '—'}</Text>
                   <Text style={styles.activeSub}>{active.service_name} · Please head in</Text>
                 </>
               ) : (
                 <>
-                  <Text style={styles.activeCaption}>YOU ARE IN QUEUE</Text>
+                  <Text style={styles.activeCaption}>YOU ARE IN QUEUE · TOKEN #{active.queue_number ?? '—'}</Text>
                   <Text style={styles.activeTitle}>Position #{active.position}</Text>
                   <Text style={styles.activeSub}>
                     {active.service_name} · ~{active.eta_minutes} min waiting time

@@ -962,7 +962,7 @@ async def get_user(user_id: str, req_user: User = Depends(require_staff)):
 
 # ============ STAFF CONTROL ============
 @api_router.post("/services/{service_id}/call-next")
-async def call_next(service_id: str, user: User = Depends(require_owner_only)):
+async def call_next(service_id: str, user: User = Depends(require_staff)):
     # finish current serving
     await db.appointments.update_many(
         {"service_id": service_id, "status": "serving"},
@@ -1007,7 +1007,7 @@ async def call_next(service_id: str, user: User = Depends(require_owner_only)):
     return {"next": nxt}
 
 @api_router.post("/services/{service_id}/skip/{appointment_id}")
-async def skip_appointment(service_id: str, appointment_id: str, user: User = Depends(require_owner_only)):
+async def skip_appointment(service_id: str, appointment_id: str, user: User = Depends(require_staff)):
     await db.appointments.update_one(
         {"appointment_id": appointment_id},
         {"$set": {"status": "skipped", "finished_at": datetime.now(timezone.utc)}},
@@ -1016,7 +1016,7 @@ async def skip_appointment(service_id: str, appointment_id: str, user: User = De
     return {"ok": True}
 
 @api_router.post("/services/{service_id}/walk-in", response_model=Appointment)
-async def add_walkin(service_id: str, body: WalkInIn, user: User = Depends(require_owner_only)):
+async def add_walkin(service_id: str, body: WalkInIn, user: User = Depends(require_staff)):
     """Staff manually adds a walk-in customer (not registered in app) to the queue."""
     service = await db.services.find_one({"service_id": service_id}, {"_id": 0})
     if not service:
@@ -1052,7 +1052,7 @@ async def add_walkin(service_id: str, body: WalkInIn, user: User = Depends(requi
     return Appointment(**doc)
 
 @api_router.post("/services/{service_id}/complete/{appointment_id}")
-async def complete_appointment(service_id: str, appointment_id: str, user: User = Depends(require_owner_only)):
+async def complete_appointment(service_id: str, appointment_id: str, user: User = Depends(require_staff)):
     await db.appointments.update_one(
         {"appointment_id": appointment_id},
         {"$set": {"status": "done", "finished_at": datetime.now(timezone.utc)}},

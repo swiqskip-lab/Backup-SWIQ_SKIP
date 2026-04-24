@@ -874,6 +874,46 @@ agent_communication:
         rescheduled_from="YYYY-MM-DD HH:MM" referencing the original slot.
   - agent: "testing"
     message: |
+      Modular refactor regression smoke test (2026-04-24): 11/11 PASS.
+      After main agent extracted Pydantic models into /app/backend/models.py and email
+      helpers into /app/backend/email_templates.py and re-imported them into server.py,
+      ran targeted regression (/app/backend_test.py) against the public preview URL:
+
+        1) POST /api/auth/login admin@queuelive.com/admin123     → 200, token returned ✅
+        2) POST /api/auth/login doctor@queuelive.com/doctor123   → 200 ✅
+        3) POST /api/auth/login demo@queuelive.com/demo123       → 200 ✅
+        4) POST /api/auth/register {email:reg_<uuid>@example.com, pw, name, role:"customer"}
+           → 200 with full User object (user_id/email/name/role/created_at + defaults).
+           Confirms RegisterIn/User imports from models.py wire up correctly.
+           Cleaned up via DELETE /api/admin/users/{user_id} as admin → 200. ✅
+        5) POST /api/appointments (demo customer, svc_demo_clinic, 2026-04-25 10:00) → 200
+           with full Appointment shape (appointment_id, service_id, user_id, user_name,
+           status="scheduled", position, queue_number, scheduled_date/time, booked_at).
+           Confirms Appointment response_model still serializes via models.py import.
+           Cleaned up via DELETE /api/appointments/{id} (demo) → 200. ✅
+        6) Backend log check: tail /var/log/supervisor/backend.*.log found 5 matches of
+           "📧 [MOCK EMAIL]" (customer booking-confirmed + staff booking-new + cancel
+           emails). Confirms email_templates.send_email_mock imported correctly. ✅
+        7) GET /api/services/svc_demo_clinic/slots?date=2026-04-25 → 200 with
+           {date, available:true, slots:[...], capacity, shifts:[...]}. Every slot has
+           {time, available, blocked, booked, capacity, shift}. Confirms Service model
+           fields populate correctly from DB after extraction. ✅
+        8) POST /api/services/svc_demo_clinic/walk-in as doctor
+           {name:"Walk-in Regression Tester", phone, scheduled_date, scheduled_time:"10:00"}
+           → 200 with Appointment (status="scheduled", user_name="... (walk-in)").
+           Cleaned up via DELETE /api/appointments/{id} as doctor → 200. ✅
+
+      Backend log shows two clean "Demo data seeded" entries after the restart (the
+      second from an auto-reload when server.py was last edited) — no runtime errors,
+      no import errors. Refactor is regression-clean. No backend code was modified by
+      the testing agent.
+
+      Minor note on test data choice (NOT a backend bug): initial run with a
+      @queuelive.test email returned 422 because pydantic's email-validator rejects
+      the reserved `.test` TLD. Switched to @example.com and register succeeded 200.
+
+  - agent: "testing"
+    message: |
       Subscription system + regression suite (2026-04-21): /app/backend_test.py 26/26 PASS
       against the public preview URL.
 

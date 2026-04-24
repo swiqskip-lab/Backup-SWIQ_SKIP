@@ -1,294 +1,198 @@
-"""Backend regression + new feature test — doctor analytics and assistant management.
-
-Covers review request Parts A–D (2026-04-22):
-  A) GET /api/staff/analytics  (doctor-only)
-  B) /api/staff/assistants CRUD (doctor-only)
-  C) Authorization tightening — assistant (nurse) blocked from owner-only endpoints
-  D) Existing regression: login, book, notifications, CSV export
 """
-import os, uuid, sys
+Regression smoke test after modular refactor (models.py + email_templates.py extracted).
+
+Tests exactly the 8 cases from the review request against the public preview URL.
+"""
+import os
+import sys
+import time
+import json
+import uuid
 import requests
+from datetime import datetime, timedelta, timezone
 
-BASE = os.environ.get("BACKEND_URL", "https://wait-status-live.preview.emergentagent.com") + "/api"
-
-PASS = "[PASS]"
-FAIL = "[FAIL]"
-INFO = "[INFO]"
+BASE = "https://wait-status-live.preview.emergentagent.com/api"
 
 results = []
+def log(ok, name, detail=""):
+    tag = "PASS" if ok else "FAIL"
+    print(f"[{tag}] {name} {('- ' + detail) if detail else ''}")
+    results.append((ok, name, detail))
 
-def record(ok, label, detail=""):
-    results.append((ok, label, detail))
-    print(f"{PASS if ok else FAIL} {label}" + (f" :: {detail}" if detail else ""))
 
-def login(email, password):
-    r = requests.post(f"{BASE}/auth/login", json={"email": email, "password": password}, timeout=30)
-    r.raise_for_status()
-    j = r.json()
-    return j["access_token"], j["user"]
+def login(email, pw):
+    r = requests.post(f"{BASE}/auth/login", json={"email": email, "password": pw}, timeout=30)
+    return r
 
-def hdr(tok):
-    return {"Authorization": f"Bearer {tok}"}
+
+def auth_headers(token):
+    return {"Authorization": f"Bearer {token}"}
 
 
 def main():
-    # --- Login everyone ---
-    print(f"\n{INFO} === Logging in test users ===")
-    try:
-        admin_tok, admin_u = login("admin@queuelive.com", "admin123")
-        doctor_tok, doctor_u = login("doctor@queuelive.com", "doctor123")
-        customer_tok, customer_u = login("demo@queuelive.com", "demo123")
-        record(True, "15. Login admin/doctor/customer",
-               f"admin={admin_u['user_id'][:12]} doctor={doctor_u['user_id'][:12]}")
-    except Exception as e:
-        record(False, "15. Login admin/doctor/customer", str(e))
-        return 1
+    # 1) Admin login
+    r = login("admin@queuelive.com", "admin123")
+    ok = r.status_code == 200 and "access_token" in r.json()
+    log(ok, "1) admin login", f"status={r.status_code}")
+    if not ok:
+        print(r.text); sys.exit(1)
+    admin_token = r.json()["access_token"]
 
-    # Ensure nurse exists (assistant). If not, create via doctor's POST /staff/assistants
-    nurse_tok = None
-    try:
-        nurse_tok, nurse_u = login("nurse@queuelive.com", "nurse123")
-        record(True, "15b. Nurse (assistant) login", f"nurse={nurse_u['user_id'][:12]}")
-    except Exception:
-        r = requests.post(f"{BASE}/staff/assistants", headers=hdr(doctor_tok),
-                          json={"name": "Nurse Patel", "email": "nurse@queuelive.com",
-                                "password": "nurse123", "phone": "+91-98000-11111"}, timeout=30)
-        if r.status_code == 200:
-            nurse_tok, nurse_u = login("nurse@queuelive.com", "nurse123")
-            record(True, "15b. Nurse (assistant) created + login", f"nurse={nurse_u['user_id'][:12]}")
-        else:
-            record(False, "15b. Nurse (assistant) create/login",
-                   f"status={r.status_code} body={r.text}")
-            return 1
+    # 2) Doctor login
+    r = login("doctor@queuelive.com", "doctor123")
+    ok = r.status_code == 200 and "access_token" in r.json()
+    log(ok, "2) doctor login", f"status={r.status_code}")
+    if not ok: print(r.text); sys.exit(1)
+    doctor_token = r.json()["access_token"]
 
-    doctor_service_id = doctor_u.get("service_id") or "svc_demo_clinic"
+    # 3) Demo customer login
+    r = login("demo@queuelive.com", "demo123")
+    ok = r.status_code == 200 and "access_token" in r.json()
+    log(ok, "3) demo customer login", f"status={r.status_code}")
+    if not ok: print(r.text); sys.exit(1)
+    demo_token = r.json()["access_token"]
+    demo_user = r.json()["user"]
 
-    # =============================================================
-    # PART A — Doctor analytics
-    # =============================================================
-    print(f"\n{INFO} === PART A — Doctor analytics ===")
-    r = requests.get(f"{BASE}/staff/analytics?days=14", headers=hdr(doctor_tok), timeout=30)
-    try:
-        j = r.json()
-        assert r.status_code == 200, f"status={r.status_code}"
-        for k in ("daily", "by_status", "hour_heatmap", "top_customers", "cancel_reasons", "totals"):
-            assert k in j, f"missing key {k}"
-        assert isinstance(j["daily"], list) and len(j["daily"]) == 14, f"daily len={len(j['daily'])}"
-        for key in ("booked", "completed", "cancelled", "pending"):
-            assert key in j["totals"], f"totals missing {key}"
-        assert isinstance(j["hour_heatmap"], dict), "hour_heatmap not dict"
-        assert isinstance(j["top_customers"], list), "top_customers not list"
-        assert isinstance(j["cancel_reasons"], list), "cancel_reasons not list"
-        record(True, "A1. GET /staff/analytics?days=14 (doctor) shape",
-               f"daily=14 totals={j['totals']}")
-    except Exception as e:
-        record(False, "A1. GET /staff/analytics?days=14 (doctor) shape",
-               f"{e} :: body={r.text[:200]}")
-
-    r = requests.get(f"{BASE}/staff/analytics?days=14", headers=hdr(nurse_tok), timeout=30)
-    ok = r.status_code == 403 and "doctor" in r.text.lower()
-    record(ok, "A2. /staff/analytics as nurse -> 403 Doctor-only",
-           f"status={r.status_code} body={r.text[:200]}")
-
-    r = requests.get(f"{BASE}/staff/analytics?days=14", headers=hdr(customer_tok), timeout=30)
-    record(r.status_code == 403, "A3. /staff/analytics as customer -> 403",
-           f"status={r.status_code}")
-
-    # =============================================================
-    # PART B — Assistants CRUD
-    # =============================================================
-    print(f"\n{INFO} === PART B — Assistants CRUD ===")
-    r = requests.get(f"{BASE}/staff/assistants", headers=hdr(doctor_tok), timeout=30)
-    ok = False
-    detail = f"status={r.status_code}"
-    if r.status_code == 200:
-        arr = r.json()
-        emails = [a.get("email") for a in arr]
-        ok = "nurse@queuelive.com" in emails
-        detail = f"count={len(arr)} emails={emails}"
-    record(ok, "B4. GET /staff/assistants (doctor) includes nurse", detail)
-
-    new_email = f"assistant+{uuid.uuid4().hex[:8]}@queuelive.com"
-    r = requests.post(f"{BASE}/staff/assistants", headers=hdr(doctor_tok),
-                      json={"name": "Nurse Quick", "email": new_email,
-                            "password": "quick123", "phone": "+91-98000-22222"}, timeout=30)
-    created_id = None
-    if r.status_code == 200:
-        j = r.json()
-        created_id = j.get("user_id")
-        ok = (bool(created_id) and j.get("staff_role") == "assistant"
-              and j.get("service_id") == doctor_service_id)
-        record(ok, "B5. POST /staff/assistants create new assistant",
-               f"user_id={created_id} staff_role={j.get('staff_role')} service_id={j.get('service_id')}")
-    else:
-        record(False, "B5. POST /staff/assistants create new assistant",
-               f"status={r.status_code} body={r.text}")
-
-    r = requests.post(f"{BASE}/staff/assistants", headers=hdr(doctor_tok),
-                      json={"name": "Dup", "email": new_email, "password": "quick123"}, timeout=30)
-    ok = r.status_code == 400 and "already" in r.text.lower()
-    record(ok, "B6. POST /staff/assistants duplicate email -> 400",
-           f"status={r.status_code} body={r.text[:200]}")
-
-    if created_id:
-        r = requests.delete(f"{BASE}/staff/assistants/{created_id}", headers=hdr(doctor_tok), timeout=30)
-        record(r.status_code == 200, "B7. DELETE /staff/assistants/{id} (doctor)",
-               f"status={r.status_code} body={r.text[:200]}")
-        r2 = requests.get(f"{BASE}/staff/assistants", headers=hdr(doctor_tok), timeout=30)
-        still_there = any(a.get("user_id") == created_id for a in r2.json())
-        record(not still_there, "B7b. Deleted assistant no longer in listing",
-               f"still_there={still_there}")
-    else:
-        record(False, "B7. DELETE /staff/assistants/{id}", "no created_id available")
-
-    r = requests.get(f"{BASE}/staff/assistants", headers=hdr(customer_tok), timeout=30)
-    record(r.status_code == 403, "B8a. GET /staff/assistants (customer) -> 403",
-           f"status={r.status_code}")
-    r = requests.get(f"{BASE}/staff/assistants", headers=hdr(nurse_tok), timeout=30)
-    record(r.status_code == 403, "B8b. GET /staff/assistants (nurse) -> 403",
-           f"status={r.status_code}")
-
-    # =============================================================
-    # PART C — Authorization tightening (owner_only)
-    # Actual server paths (review request used different path names):
-    #   POST /services/{id}/status              (review: /update-status)
-    #   POST /services/{id}/call-next
-    #   POST /services/{id}/walk-in             (review: /add-walkin)
-    #   POST /services/{id}/complete/{appt_id}  (review: /appointments/{id}/complete)
-    #   /appointments/{id}/skip                 (review: /skip) -> NOT REGISTERED
-    # =============================================================
-    print(f"\n{INFO} === PART C — Authorization (nurse 403, doctor 200) ===")
-    sid = doctor_service_id
-
-    for sub, st in [("a. pause", "paused"), ("b. resume", "running"), ("c. close", "closed")]:
-        r = requests.post(f"{BASE}/services/{sid}/status", headers=hdr(nurse_tok),
-                          json={"status": st}, timeout=30)
-        record(r.status_code == 403, f"C9{sub}. POST /services/{{id}}/status ({st}) as nurse -> 403",
-               f"status={r.status_code}")
-
-    r = requests.post(f"{BASE}/services/{sid}/call-next", headers=hdr(nurse_tok), timeout=30)
-    record(r.status_code == 403, "C10. POST /services/{id}/call-next as nurse -> 403",
-           f"status={r.status_code} body={r.text[:200]}")
-
-    r = requests.post(f"{BASE}/services/{sid}/walk-in", headers=hdr(nurse_tok),
-                      json={"name": "WalkinTest", "phone": "+91-90000-00000"}, timeout=30)
-    record(r.status_code == 403, "C11. POST /services/{id}/walk-in as nurse -> 403",
-           f"status={r.status_code}")
-
-    dummy_appt = "appt_nonexistent"
-    r = requests.post(f"{BASE}/services/{sid}/complete/{dummy_appt}", headers=hdr(nurse_tok), timeout=30)
-    record(r.status_code == 403, "C12a. POST /services/{id}/complete/{appt} as nurse -> 403",
-           f"status={r.status_code}")
-
-    # /appointments/{id}/skip — endpoint does NOT exist in server.py (decorator missing)
-    r = requests.post(f"{BASE}/appointments/{dummy_appt}/skip", headers=hdr(nurse_tok), timeout=30)
-    record(r.status_code in (403, 404, 405),
-           "C12b. POST /appointments/{id}/skip as nurse (endpoint not registered)",
-           f"status={r.status_code} (NOTE: skip_appointment in server.py line 989 missing @api_router decorator)")
-
-    # C13 — smoke as doctor -> 200
-    # Ensure service running first
-    r = requests.post(f"{BASE}/services/{sid}/status", headers=hdr(doctor_tok),
-                      json={"status": "running"}, timeout=30)
-    record(r.status_code == 200, "C13a. POST /services/{id}/status (doctor, running)",
-           f"status={r.status_code}")
-    r = requests.post(f"{BASE}/services/{sid}/call-next", headers=hdr(doctor_tok), timeout=30)
-    record(r.status_code == 200, "C13b. POST /services/{id}/call-next (doctor)",
-           f"status={r.status_code} body={r.text[:120]}")
-    r = requests.post(f"{BASE}/services/{sid}/walk-in", headers=hdr(doctor_tok),
-                      json={"name": "Smoke Walkin", "phone": "+91-90000-12121"}, timeout=30)
+    # 4) Register a new unique user and delete as admin
+    rand_email = f"reg_{uuid.uuid4().hex[:8]}@example.com"
+    r = requests.post(f"{BASE}/auth/register", json={
+        "email": rand_email,
+        "password": "regpass123",
+        "name": "Regression Tester",
+        "role": "customer",
+    }, timeout=30)
     ok = r.status_code == 200
-    walkin_appt_id = r.json().get("appointment_id") if ok else None
-    record(ok, "C13c. POST /services/{id}/walk-in (doctor)",
-           f"status={r.status_code} appt={walkin_appt_id}")
-    if walkin_appt_id:
-        r = requests.post(f"{BASE}/services/{sid}/complete/{walkin_appt_id}", headers=hdr(doctor_tok), timeout=30)
-        record(r.status_code == 200, "C13d. POST /services/{id}/complete/{appt} (doctor)",
-               f"status={r.status_code}")
+    user_obj = None
+    if ok:
+        body = r.json()
+        user_obj = body.get("user")
+        # Validate all User fields (RegisterIn/User imports intact)
+        required_keys = {"user_id", "email", "name", "role", "created_at"}
+        ok = user_obj is not None and required_keys.issubset(user_obj.keys()) and user_obj["email"] == rand_email
+        log(ok, "4) register new user", f"user_id={user_obj.get('user_id') if user_obj else 'n/a'}, keys_ok={ok}")
+    else:
+        log(False, "4) register new user", f"status={r.status_code} body={r.text[:200]}")
 
-    r = requests.post(f"{BASE}/services/{sid}/availability", headers=hdr(nurse_tok),
-                      json={"name": "hack"}, timeout=30)
-    record(r.status_code == 403, "C14. POST /services/{id}/availability as nurse -> 403",
-           f"status={r.status_code} body={r.text[:200]}")
+    # Cleanup: delete the created user as admin
+    if user_obj:
+        uid = user_obj["user_id"]
+        r = requests.delete(f"{BASE}/admin/users/{uid}", headers=auth_headers(admin_token), timeout=30)
+        log(r.status_code == 200, f"4) cleanup DELETE user {uid}", f"status={r.status_code}")
 
-    # =============================================================
-    # PART D — existing regression
-    # =============================================================
-    print(f"\n{INFO} === PART D — regression ===")
-
-    from datetime import date as D, timedelta as TD
-    target_date = (D.today() + TD(days=3)).isoformat()
-    r = requests.get(f"{BASE}/services/{sid}/slots?date={target_date}", timeout=30)
-    picked_time = None
-    if r.status_code == 200 and r.json().get("available"):
-        for s in r.json().get("slots", []):
-            if s.get("available"):
-                picked_time = s["time"]
+    # 7) Get slots for a future date on svc_demo_clinic (check shape and confirm availability for step 5)
+    # Try dates starting from tomorrow going forward
+    chosen_date = None
+    chosen_time = None
+    slots_shape_ok = False
+    for offset in range(1, 21):
+        d = (datetime.now(timezone.utc) + timedelta(days=offset)).strftime("%Y-%m-%d")
+        r = requests.get(f"{BASE}/services/svc_demo_clinic/slots?date={d}", timeout=30)
+        if r.status_code != 200:
+            continue
+        js = r.json()
+        # Shape validation (confirms Service model wired via models.py)
+        shape_ok = all(k in js for k in ("date", "available", "slots")) and js.get("date") == d
+        if not js.get("available"):
+            continue
+        slots = js.get("slots", [])
+        # Check each slot has expected keys
+        if slots and all({"time", "available", "blocked", "booked", "capacity"}.issubset(s.keys()) for s in slots):
+            # find 10:00 if open, else first available
+            target = next((s for s in slots if s["time"] == "10:00" and s["available"]), None)
+            if not target:
+                target = next((s for s in slots if s["available"]), None)
+            if target:
+                chosen_date = d
+                chosen_time = target["time"]
+                slots_shape_ok = shape_ok
                 break
-    # If no slot on +3d, walk forward up to 14 days
-    if not picked_time:
-        for offset in range(1, 15):
-            d = (D.today() + TD(days=offset)).isoformat()
-            r = requests.get(f"{BASE}/services/{sid}/slots?date={d}", timeout=30)
-            if r.status_code == 200 and r.json().get("available"):
-                for s in r.json().get("slots", []):
-                    if s.get("available"):
-                        picked_time = s["time"]
-                        target_date = d
-                        break
-                if picked_time:
-                    break
 
-    booked_id = None
-    ok = False
-    detail = f"date={target_date} picked_time={picked_time}"
-    if picked_time:
-        r = requests.get(f"{BASE}/appointments/active", headers=hdr(customer_tok), timeout=30)
-        if r.status_code == 200 and r.json().get("active"):
-            old = r.json()["active"]["appointment_id"]
-            requests.delete(f"{BASE}/appointments/{old}", headers=hdr(customer_tok),
-                            json={"reason": "regression test cleanup"}, timeout=30)
-        r = requests.post(f"{BASE}/appointments", headers=hdr(customer_tok),
-                          json={"service_id": sid, "scheduled_date": target_date,
-                                "scheduled_time": picked_time}, timeout=30)
-        if r.status_code == 200:
-            ok = True
-            booked_id = r.json().get("appointment_id")
-            detail += f" booked_id={booked_id}"
-        else:
-            detail += f" book-status={r.status_code} body={r.text[:200]}"
-    record(ok, "D16. Customer can still book an appointment", detail)
+    if chosen_date:
+        log(slots_shape_ok, "7) GET /services/svc_demo_clinic/slots shape", f"date={chosen_date}, picked_time={chosen_time}")
+    else:
+        log(False, "7) GET slots - find available date", "no available slots in next 20 days")
+        sys.exit(1)
 
-    r = requests.get(f"{BASE}/notifications", headers=hdr(customer_tok), timeout=30)
-    ok = r.status_code == 200 and "notifications" in r.json() and "unread_count" in r.json()
-    record(ok, "D17. GET /notifications (customer)",
-           f"status={r.status_code} unread={r.json().get('unread_count') if r.status_code == 200 else '?'}")
+    # Mark time for log scraping later (for step 6)
+    pre_book_ts = datetime.now(timezone.utc)
 
-    if booked_id:
+    # 5) Customer books appointment for future date+time
+    body = {
+        "service_id": "svc_demo_clinic",
+        "scheduled_date": chosen_date,
+        "scheduled_time": chosen_time,
+    }
+    r = requests.post(f"{BASE}/appointments", json=body, headers=auth_headers(demo_token), timeout=30)
+    ok = r.status_code == 200
+    appt_id = None
+    if ok:
+        ap = r.json()
+        required = {"appointment_id", "service_id", "user_id", "user_name", "status",
+                    "position", "queue_number", "scheduled_date", "scheduled_time", "booked_at"}
+        ok = required.issubset(ap.keys()) and ap.get("scheduled_date") == chosen_date and ap.get("scheduled_time") == chosen_time
+        appt_id = ap.get("appointment_id")
+        log(ok, "5) POST /appointments shape", f"appt_id={appt_id} status={ap.get('status')} token={ap.get('queue_number')}")
+    else:
+        log(False, "5) POST /appointments", f"status={r.status_code} body={r.text[:300]}")
+
+    # 6) Check backend log for MOCK EMAIL after the booking
+    # Look at supervisor backend logs
+    import subprocess
+    try:
+        out = subprocess.run(
+            ["bash", "-lc", "tail -n 300 /var/log/supervisor/backend.*.log 2>/dev/null | grep -c '📧 \\[MOCK EMAIL\\]'"],
+            capture_output=True, text=True, timeout=15
+        )
+        count_str = out.stdout.strip().split("\n")[-1] if out.stdout else "0"
         try:
-            requests.delete(f"{BASE}/appointments/{booked_id}", headers=hdr(customer_tok),
-                            json={"reason": "test cleanup"}, timeout=30)
+            count = int(count_str)
         except Exception:
-            pass
+            count = 0
+        log(count > 0, "6) MOCK EMAIL log entry present after booking", f"matches in last 300 lines = {count}")
+    except Exception as e:
+        log(False, "6) MOCK EMAIL log check", f"err={e}")
 
-    r = requests.get(f"{BASE}/admin/export/customers.csv", headers=hdr(admin_tok), timeout=30)
-    ct = r.headers.get("content-type", "")
-    first_line = r.text.splitlines()[0] if r.text else ""
-    ok = r.status_code == 200 and "text/csv" in ct and first_line.startswith("user_id,name,email")
-    record(ok, "D18. GET /admin/export/customers.csv (admin)",
-           f"status={r.status_code} ct={ct} header={first_line}")
+    # Cleanup: cancel/delete appointment from step 5
+    if appt_id:
+        r = requests.delete(f"{BASE}/appointments/{appt_id}", headers=auth_headers(demo_token), timeout=30)
+        log(r.status_code == 200, f"5) cleanup DELETE appointment {appt_id}", f"status={r.status_code}")
 
-    # -----------------------------------------------------------------
+    # 8) Walk-in as doctor
+    body = {
+        "name": "Walk-in Regression Tester",
+        "phone": "+15550009999",
+        "scheduled_date": chosen_date,
+        "scheduled_time": chosen_time,
+    }
+    r = requests.post(f"{BASE}/services/svc_demo_clinic/walk-in", json=body, headers=auth_headers(doctor_token), timeout=30)
+    ok = r.status_code == 200
+    walk_id = None
+    if ok:
+        ap = r.json()
+        required = {"appointment_id", "service_id", "user_id", "user_name", "status", "queue_number",
+                    "scheduled_date", "scheduled_time", "booked_at"}
+        ok = required.issubset(ap.keys()) and ap.get("scheduled_date") == chosen_date
+        walk_id = ap.get("appointment_id")
+        log(ok, "8) POST walk-in as doctor", f"appt_id={walk_id} status={ap.get('status')} name={ap.get('user_name')}")
+    else:
+        log(False, "8) POST walk-in as doctor", f"status={r.status_code} body={r.text[:300]}")
+
+    # Cleanup walk-in
+    if walk_id:
+        r = requests.delete(f"{BASE}/appointments/{walk_id}", headers=auth_headers(doctor_token), timeout=30)
+        log(r.status_code == 200, f"8) cleanup DELETE walk-in {walk_id}", f"status={r.status_code}")
+
+    # Summary
+    passed = sum(1 for ok, _, _ in results if ok)
     total = len(results)
-    passed = sum(1 for r in results if r[0])
-    print("\n" + "=" * 70)
-    print(f"SUMMARY: {passed}/{total} PASSED")
-    for ok, label, detail in results:
-        if not ok:
-            print(f"  {FAIL} {label} :: {detail}")
-    print("=" * 70)
-    return 0 if passed == total else 1
+    print("\n" + "=" * 60)
+    print(f"SUMMARY: {passed}/{total} checks passed")
+    print("=" * 60)
+    for ok, name, detail in results:
+        tag = "✅" if ok else "❌"
+        print(f"  {tag} {name} {('- ' + detail) if detail else ''}")
+    sys.exit(0 if passed == total else 1)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

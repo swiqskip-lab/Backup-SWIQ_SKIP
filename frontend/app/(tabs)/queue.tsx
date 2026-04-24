@@ -72,6 +72,19 @@ export default function MyQueue() {
       ]);
       // Active = waiting / serving / scheduled
       const active = mine.filter((a: Appt) => ['waiting', 'serving', 'scheduled'].includes(a.status));
+      // Sort: LIVE (waiting/serving) first, then scheduled by soonest upcoming date/time ASC
+      const isLiveStatus = (s: string) => s === 'waiting' || s === 'serving';
+      active.sort((a: Appt, b: Appt) => {
+        const aLive = isLiveStatus(a.status);
+        const bLive = isLiveStatus(b.status);
+        if (aLive !== bLive) return aLive ? -1 : 1;
+        // Both same bucket → compare by scheduled_date + scheduled_time (empty/null sinks to bottom)
+        const aKey = `${a.scheduled_date || '9999-99-99'} ${a.scheduled_time || '99:99'}`;
+        const bKey = `${b.scheduled_date || '9999-99-99'} ${b.scheduled_time || '99:99'}`;
+        if (aKey !== bKey) return aKey < bKey ? -1 : 1;
+        // Tiebreak on token number
+        return (a.queue_number || 0) - (b.queue_number || 0);
+      });
       setAppts(active);
       const svcMap: Record<string, any> = {};
       for (const s of all) svcMap[s.service_id] = s;

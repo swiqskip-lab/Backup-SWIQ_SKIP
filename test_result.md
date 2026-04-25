@@ -657,6 +657,31 @@ frontend:
       - working: true
         agent: "testing"
         comment: |
+          RE-TEST 2026-04-25: Forgot Password smoke test (TEST 6 only) — ALL PASS
+          after one-line fix to /app/frontend/app/_layout.tsx (line 17 now includes
+          'forgot-password' in inAuthGroup). Mobile viewport 390x844.
+            Step 3 ✅ Tapping "Forgot password?" on /login navigates to /forgot-password
+                     (URL confirmed: http://localhost:3000/forgot-password). Card
+                     heading "Forgot your password?" visible, EMAIL input visible,
+                     "Send reset code" button visible. NO redirect back to /login.
+            Step 6 ✅ After entering demo@queuelive.com and tapping Send reset code,
+                     stage advanced to the 6-digit reset code entry screen. Heading
+                     "Enter your reset code" visible. Confirmation message present:
+                     "If an account exists for that email, a 6-digit reset code has
+                     been sent. Check your inbox (or the server console, since emails
+                     are mocked during development)."
+            Step 8 ✅ Network capture: POST /api/auth/forgot-password returned 200
+                     with body {"ok": true, "message": "If an account exists for that
+                     email, a reset code has been sent."}.
+          Console errors: NONE.
+          Note: Frontend supervisor (expo) had to be restarted (`supervisorctl restart
+          expo`) for the AuthGate change in _layout.tsx to take effect. After restart,
+          all 3 PASS criteria met.
+          Screenshot saved to /app/.screenshots/forgot_code_entry.png.
+          NO files were modified by the testing agent.
+      - working: true
+        agent: "testing"
+        comment: |
           Verified end-to-end on web preview at http://localhost:3000 with mobile viewport
           390x844 (2026-04-25). 5/6 tests PASS. One issue found in adjacent flow.
 

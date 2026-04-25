@@ -14,7 +14,7 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
     if (loading) return;
     const top = segments[0] as string | undefined;
-    const inAuthGroup = top === 'login' || top === 'register';
+    const inAuthGroup = top === 'login' || top === 'register' || top === 'forgot-password';
     const onSplash = top === 'splash';
     if (onSplash) return;
 

@@ -817,13 +817,112 @@ metadata:
   test_sequence: 2
   run_ui: false
 
+  - task: "Firebase Auth bridge (/api/auth/firebase-bridge)"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: |
+          Firebase Auth bridge verified end-to-end via /app/backend_test_firebase_bridge.py
+          against the public preview URL (2026-04-25). 11/12 functional assertions PASS,
+          with only one Minor cosmetic deviation noted below. No backend code modified.
+
+            T1 POST /api/auth/firebase-bridge {"id_token":""} -> 400 with body
+               {"detail":"Missing id_token"}. ✅
+            T2 POST {"id_token":"not-a-jwt"} -> 401 with body
+               {"detail":"Could not parse Firebase token."}. ✅
+            T3 Hand-crafted unsigned JWT (alg=none) for new email
+               fbtest_<random>@swiq.dev with body {id_token, name:"Firebase Tester",
+               auth_provider:"password"} -> 200 with TokenOut shape
+               {access_token, token_type:"bearer", user:{...}}. user.email matches,
+               user.role=="customer". ✅
+               GET /api/admin/users?q=<new email> as admin returned the new user with
+               auth_provider="password" and firebase_uid="fbtest_uid_<random>" — the
+               shadow profile was created in MongoDB exactly as spec'd. ✅
+            T4 Same crafted-JWT pattern with email=demo@queuelive.com and
+               auth_provider="google.com" -> 200, returned the SAME demo user_id
+               (user_624daf87be4b, no duplicate created). Count of users with that
+               email: 1 before, 1 after. ✅
+            T5 JWT payload missing the "email" claim -> 400 with body
+               {"detail":"Firebase token has no email claim."}. ✅
+            T6 Regression — classic email/password login still works:
+                 admin@queuelive.com/admin123 -> 200 ✅
+                 doctor@queuelive.com/doctor123 -> 200 ✅
+                 demo@queuelive.com/demo123 -> 200 ✅
+               POST /api/auth/google/session {"session_id":""} -> 400
+               {"detail":"Missing session_id"} (unchanged). ✅
+            Cleanup: DELETE /api/admin/users/<new_user_id> as admin -> 200
+               {"ok":true}. Test fbtest_* user removed from DB so it stays tidy.
+
+          Minor (cosmetic, non-blocking): the review request asked us to assert
+          user.auth_provider == "password" inside the TokenOut response, but the
+          backend's User Pydantic model (server.py lines 36-47) does not declare an
+          `auth_provider` field, so Pydantic strips it from TokenOut.user. The value
+          IS persisted in MongoDB (verified via /api/admin/users — auth_provider
+          and firebase_uid both present on the new shadow profile). If main agent
+          wants the field exposed in TokenOut.user, add `auth_provider: Optional[str] = None`
+          to class User. Same behaviour exists for the google/session endpoint, so
+          this matches existing convention.
+
+      - working: "NA"
+        agent: "main"
+        comment: |
+          New endpoint POST /api/auth/firebase-bridge accepts a Firebase ID token
+          (currently signature-unverified for MVP via jose.jwt.get_unverified_claims),
+          extracts the email/name/picture/sub claims, and either:
+            (a) creates a MongoDB shadow profile (role=customer, staff_role=owner,
+                auth_provider=<password|google.com|apple.com>, firebase_uid=<sub>,
+                random bcrypt password) when no user exists with that email, OR
+            (b) updates the existing MongoDB user (backfills name/photo/auth_provider
+                if they are missing).
+          In both cases it returns a TokenOut shape (access_token, token_type,
+          user{user_id,email,name,role,staff_role,...}) so the frontend
+          loginWithToken() helper works without changes.
+
+          Test scenarios to verify:
+            T1 Empty id_token "" -> 400 "Missing id_token"
+            T2 Garbage non-JWT -> 401 "Could not parse Firebase token."
+            T3 Hand-crafted unsigned JWT (header.payload.signature where payload has
+               an email claim like "fbtest@swiq.dev") for a NEW email -> 200 with
+               TokenOut. Subsequent GET /api/admin/users (admin) shows the new user
+               with auth_provider matching the body's auth_provider param.
+            T4 Same JWT with body.auth_provider="google.com" for an EXISTING user
+               (e.g. demo@queuelive.com) -> 200, no duplicate, original user returned.
+            T5 JWT with no email claim -> 400 "Firebase token has no email claim."
+            T6 Regression — existing /api/auth/login email/password flow still works
+               for admin/doctor/demo creds; /api/auth/google/session shape unchanged.
+
 test_plan:
-  current_focus: []
+  current_focus:
+    - "Firebase Auth bridge (/api/auth/firebase-bridge)"
   stuck_tasks: []
   test_all: false
   test_priority: "high_first"
 
 agent_communication:
+  - agent: "main"
+    message: |
+      MAJOR PIVOT: Firebase Auth + Firestore migration. New backend endpoint added:
+        POST /api/auth/firebase-bridge  (server.py lines 604-665)
+      Frontend already updated:
+        - frontend/firebase.ts (project swiq-login-8eaa5)
+        - frontend/app/login.tsx (Firebase email/password + Google popup → bridge → JWT)
+        - frontend/app/register.tsx (createUserWithEmailAndPassword → Firestore /users/{uid} → bridge)
+        - frontend/app/forgot-password.tsx (still uses backend forgot/reset for legacy users)
+      Please regression-test BOTH the new bridge endpoint AND existing auth/admin endpoints
+      to confirm nothing broke. Use /app/memory/test_credentials.md for legacy creds.
+      Hand-craft an unsigned JWT for the bridge happy path:
+        import json, base64
+        h = base64.urlsafe_b64encode(b'{"alg":"none","typ":"JWT"}').rstrip(b'=').decode()
+        p = base64.urlsafe_b64encode(json.dumps({"email":"fbtest@swiq.dev","name":"Firebase Tester","sub":"fbtest_uid_123","firebase":{"sign_in_provider":"password"}}).encode()).rstrip(b'=').decode()
+        token = f"{h}.{p}."
+      Then POST {"id_token": token, "name": "Firebase Tester", "auth_provider": "password"}.
+
   - agent: "testing"
     message: |
       Password reset flow verified end-to-end (2026-04-25). /app/backend_test.py

@@ -80,6 +80,21 @@ export default function Login() {
     window.location.href = `https://auth.emergentagent.com/?redirect=${encodeURIComponent(redirect)}`;
   };
 
+  const onApple = () => {
+    setError(null);
+    // Apple Sign-In requires Apple Developer credentials + EAS native build (won't work in Expo Go / web preview).
+    // Show a graceful "soon" message so users see the option but get clear feedback.
+    if (Platform.OS === 'web') {
+      // Web preview — no Apple JS auth wired.
+      // eslint-disable-next-line no-alert, @typescript-eslint/no-unused-expressions
+      typeof window !== 'undefined' && window.alert
+        ? window.alert('Sign in with Apple is coming soon on iOS. Please use email or Google for now.')
+        : setError('Apple Sign-In is coming soon. Please use email or Google for now.');
+    } else {
+      setError('Apple Sign-In is coming soon on iOS. Please use email or Google for now.');
+    }
+  };
+
   const onSubmit = async () => {
     const e = email.trim();
     const p = password;
@@ -191,6 +206,17 @@ export default function Login() {
               )}
             </TouchableOpacity>
 
+            <TouchableOpacity
+              testID="login-apple-btn"
+              onPress={onApple}
+              disabled={loading || googleLoading}
+              style={[styles.appleBtn, (loading || googleLoading) && { opacity: 0.7 }]}
+              activeOpacity={0.75}
+            >
+              <Text style={styles.appleLogo}>{'\uF8FF'}</Text>
+              <Text style={styles.appleText}>Continue with Apple</Text>
+            </TouchableOpacity>
+
             <Link href="/forgot-password" asChild>
               <TouchableOpacity testID="login-forgot-password" style={styles.forgotBtn}>
                 <Text style={styles.forgotText}>Forgot password?</Text>
@@ -278,4 +304,11 @@ const styles = StyleSheet.create({
   },
   googleG: { color: '#4285F4', fontWeight: '900', fontSize: 14, fontFamily: Platform.select({ ios: 'System', default: undefined }) },
   googleText: { color: COLORS.primary, fontSize: 15, fontWeight: '700' },
+  appleBtn: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
+    gap: 10, paddingVertical: 13, borderRadius: RADIUS.input,
+    backgroundColor: '#000',
+  },
+  appleLogo: { color: '#fff', fontSize: 18 },
+  appleText: { color: '#fff', fontSize: 15, fontWeight: '700' },
 });

@@ -646,6 +646,91 @@ frontend:
           Larger slot chips (min 92px wide), AM/PM times, rounded, 'Booked' label on unavailable slots, legend row.
           Date pills now also show month (e.g. APR) for clarity.
 
+  - task: "Firebase Auth + Firestore signup/login flow (frontend)"
+    implemented: true
+    working: true
+    file: "/app/frontend/app/login.tsx, /app/frontend/app/register.tsx, /app/frontend/firebase.ts"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: |
+          Verified end-to-end on web preview at http://localhost:3000 with mobile viewport
+          390x844 (2026-04-25). 5/6 tests PASS. One issue found in adjacent flow.
+
+            TEST 1 — Firebase Customer signup ✅ PASS
+              Filled name "Firebase QA <suffix>", email fbqa<rand>@swiq.dev, password
+              testpass123, role=Customer, tap Create account.
+              - Redirected to / (customer home).
+              - Home shows "HI, FIREBASE" — display name persisted from updateProfile.
+              - POST /api/auth/firebase-bridge returned 200.
+              - NO "[firestore user write failed]" or auth/unauthorized-domain errors in
+                console. NO red Firebase exception. Firestore /users/{uid} write succeeded.
+
+            TEST 2 — Login with the just-created Firebase account ✅ PASS
+              After clearing localStorage/sessionStorage/IndexedDB, signed in with
+              fbqa<rand>@swiq.dev / testpass123 → 200 from /api/auth/firebase-bridge,
+              redirected to home tab (/), no error visible.
+
+            TEST 3 — Legacy login demo@queuelive.com / demo123 ✅ PASS
+              POST /api/auth/firebase-bridge NOT used (Firebase signin fails first with
+              "[firebase signin fallback] auth/invalid-credential" in console — expected).
+              Then /api/auth/login → 200, redirected to home as customer "Khushwant".
+              Fallback path works exactly as designed.
+
+            TEST 4 — Validation on /register ✅ PASS — all 3 inline errors fire:
+              - Blank fields → "Please fill all fields."
+              - "not-an-email" → "That email address doesn’t look valid."
+              - 3-char password → "Your password must be at least 6 characters long."
+
+            TEST 5 — Duplicate email ✅ PASS
+              Re-registering with the email used in TEST 1 returns the EXACT spec'd error:
+              "An account with this email already exists. Please sign in instead."
+
+            TEST 6 — Forgot password smoke ❌ FAIL (frontend routing bug, NOT auth bug)
+              From /login, tapping "Forgot password?" stays on /login. Direct navigation
+              to /forgot-password also redirects back to /login.
+              ROOT CAUSE: /app/frontend/app/_layout.tsx line 17 —
+                const inAuthGroup = top === 'login' || top === 'register';
+              The AuthGate only treats 'login' and 'register' as unauthenticated-allowed
+              routes. Any other top-level segment (including 'forgot-password') without a
+              user object triggers `router.replace('/login')` (line 22). Unauthenticated
+              users — i.e. EVERY realistic forgot-password user — can never reach the
+              forgot-password screen.
+              FIX: include 'forgot-password' in inAuthGroup, e.g.
+                const inAuthGroup = ['login','register','forgot-password'].includes(top || '');
+              Backend /api/auth/forgot-password and /api/auth/reset-password are verified
+              working by the backend testing pass; only the frontend route-guard blocks UI.
+
+          Network confirmations captured:
+            - /api/auth/firebase-bridge POST observed status 200 in TESTS 1 & 2.
+            - /api/auth/login POST observed status 200 in TEST 3.
+          Console: only the expected "[firebase signin fallback] auth/invalid-credential"
+          log + harmless 400 from Firebase REST during fallback. No firestore errors.
+
+          NO files were modified by the testing agent.
+
+      - working: "NA"
+        agent: "main"
+        comment: |
+          Migrated /login and /register to Firebase Auth (project swiq-login-8eaa5).
+          Register flow (Customer role):
+            - createUserWithEmailAndPassword(firebaseAuth, email, password)
+            - updateProfile(displayName: name)
+            - setDoc(doc(firestoreDb, 'users', cred.user.uid), {uid, name, email, authProvider:'password', createdAt: serverTimestamp()})
+            - cred.user.getIdToken() → POST /api/auth/firebase-bridge → loginWithToken(j.access_token, j.user)
+            - router.replace('/(tabs)')
+          Register flow (Client/Staff role): falls back to legacy backend `register()` (admin approval flow).
+          Login flow:
+            - Tries signInWithEmailAndPassword first
+            - On success: getIdToken → POST /api/auth/firebase-bridge → loginWithToken
+            - On Firebase failure: falls back to legacy /api/auth/login
+          Google login (web only): GoogleAuthProvider + signInWithPopup → bridge → loginWithToken.
+          Apple login: shows graceful "coming soon" message (requires EAS build).
+          Backend bridge already verified passing 6/6 (firebase-bridge task).
+
   - task: "Working Hours editor: custom TimePickerField (tap hour/minute chips + AM/PM)"
     implemented: true
     working: "NA"
@@ -899,10 +984,37 @@ metadata:
 
 test_plan:
   current_focus:
-    - "Firebase Auth bridge (/api/auth/firebase-bridge)"
+    - "Firebase Auth + Firestore signup/login flow (frontend)"
   stuck_tasks: []
   test_all: false
   test_priority: "high_first"
+
+  - agent: "testing"
+    message: |
+      Firebase Auth + Firestore signup/login flow tested end-to-end on web preview at
+      http://localhost:3000 with mobile viewport 390x844 (2026-04-25). 5/6 review
+      tests PASS:
+        TEST 1 ✅ Customer signup → redirected to / home, /api/auth/firebase-bridge
+                 200, no firestore/auth errors. Home shows "HI, FIREBASE".
+        TEST 2 ✅ Login with the just-created Firebase account → home, bridge 200.
+        TEST 3 ✅ Legacy demo@queuelive.com/demo123 → /api/auth/login 200, redirected
+                 to home. Console shows "[firebase signin fallback] auth/invalid-credential"
+                 exactly as designed.
+        TEST 4 ✅ All 3 register validation errors fire as spec'd.
+        TEST 5 ✅ Duplicate email shows the EXACT message
+                 "An account with this email already exists. Please sign in instead."
+        TEST 6 ❌ /forgot-password is unreachable for unauthenticated users.
+                 ROOT CAUSE: /app/frontend/app/_layout.tsx line 17 —
+                   const inAuthGroup = top === 'login' || top === 'register';
+                 'forgot-password' is missing from the auth-allowlist, so AuthGate
+                 redirects unauthenticated visitors back to /login. This blocks the
+                 entire forgot-password UI. Backend endpoints
+                 /api/auth/forgot-password and /api/auth/reset-password are already
+                 verified working; only the frontend route guard is broken.
+                 FIX (one line):
+                   const inAuthGroup = ['login','register','forgot-password'].includes(top || '');
+      No files were modified. Please apply the one-line fix to _layout.tsx and the
+      forgot-password flow will work end-to-end.
 
 agent_communication:
   - agent: "main"

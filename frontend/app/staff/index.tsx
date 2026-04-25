@@ -1012,7 +1012,7 @@ export default function StaffDashboard() {
             {[
               { label: 'Analytics & Graphs', icon: 'bar-chart-outline', show: isOwner, action: () => router.push('/staff/analytics') },
               { label: 'Edit Service & Gallery', icon: 'create-outline', show: isOwner, action: () => router.push('/edit-profile') },
-              { label: 'Availability (30 days)', icon: 'calendar-outline', show: isOwner, action: () => router.push('/edit-profile') },
+              { label: 'Availability (30 days)', icon: 'calendar-outline', show: isOwner, action: () => router.push('/availability') },
               { label: 'Staff Assistants', icon: 'people-outline', show: isOwner, action: () => router.push('/staff/assistants') },
               { label: 'Staff Activity Log', icon: 'time-outline', show: isOwner, action: () => router.push('/staff/activity') },
               { label: 'Subscription', icon: 'card-outline', show: isOwner && !!subMeta?.enabled, action: () => router.push('/subscription') },

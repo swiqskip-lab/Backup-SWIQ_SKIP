@@ -16,6 +16,12 @@ import { useRouter, Link } from 'expo-router';
 import { useAuth, BACKEND } from '../auth';
 import { COLORS, SPACING, RADIUS } from '../theme';
 import SwiqLogo from '../components/SwiqLogo';
+import {
+  signInWithEmailAndPassword,
+  GoogleAuthProvider,
+  signInWithPopup,
+} from 'firebase/auth';
+import { firebaseAuth } from '../firebase';
 
 export default function Login() {
   const { login, loginWithToken } = useAuth() as any;
@@ -67,17 +73,46 @@ export default function Login() {
     })();
   }, []);
 
-  const onGoogle = () => {
+  const onGoogle = async () => {
     if (Platform.OS !== 'web') {
-      setError('Google sign-in is available on the web for now. Please use email on the mobile app.');
+      setError('Google sign-in via Firebase popup is web-only in this preview. On native, use email or build with EAS.');
       return;
     }
     setError(null);
-    // REMINDER: DO NOT HARDCODE THE URL, OR ADD ANY FALLBACKS OR REDIRECT URLS, THIS BREAKS THE AUTH
-    // @ts-ignore
-    const redirect = `${window.location.origin}/login`;
-    // @ts-ignore
-    window.location.href = `https://auth.emergentagent.com/?redirect=${encodeURIComponent(redirect)}`;
+    setGoogleLoading(true);
+    try {
+      const provider = new GoogleAuthProvider();
+      const cred = await signInWithPopup(firebaseAuth, provider);
+      const idToken = await cred.user.getIdToken();
+      const res = await fetch(`${BACKEND}/api/auth/firebase-bridge`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id_token: idToken,
+          name: cred.user.displayName || '',
+          auth_provider: 'google.com',
+        }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j?.detail || 'Google sign-in bridge failed.');
+      if (j?.access_token && typeof loginWithToken === 'function') {
+        await loginWithToken(j.access_token, j.user);
+        router.replace('/(tabs)');
+      }
+    } catch (ex: any) {
+      // eslint-disable-next-line no-console
+      console.log('[google signin]', ex?.code || ex?.message);
+      const code = ex?.code || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        // User aborted — silent
+      } else if (code === 'auth/unauthorized-domain') {
+        setError('This domain is not authorised in Firebase Console. Add it under Authentication → Settings → Authorised domains.');
+      } else {
+        setError(ex?.message || 'Could not sign in with Google.');
+      }
+    } finally {
+      setGoogleLoading(false);
+    }
   };
 
   const onApple = () => {
@@ -102,7 +137,6 @@ export default function Login() {
       setError('Please enter your email and password to continue.');
       return;
     }
-    // Simple email sanity check
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) {
       setError('That email address doesn\u2019t look valid.');
       return;
@@ -114,11 +148,32 @@ export default function Login() {
     setLoading(true);
     setError(null);
     try {
+      // Try Firebase Email/Password first; fall back to existing JWT login if Firebase rejects.
+      try {
+        const cred = await signInWithEmailAndPassword(firebaseAuth, e, p);
+        const idToken = await cred.user.getIdToken();
+        const res = await fetch(`${BACKEND}/api/auth/firebase-bridge`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id_token: idToken, name: cred.user.displayName || '', auth_provider: 'password' }),
+        });
+        const j = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(j?.detail || 'Sign-in bridge failed.');
+        if (j?.access_token && typeof loginWithToken === 'function') {
+          await loginWithToken(j.access_token, j.user);
+          router.replace('/(tabs)');
+          return;
+        }
+      } catch (fbErr: any) {
+        // Firebase failed (account may exist only in legacy backend). Fall back to JWT login.
+        // eslint-disable-next-line no-console
+        console.log('[firebase signin fallback]', fbErr?.code || fbErr?.message);
+      }
       await login(e, p);
       router.replace('/(tabs)');
     } catch (ex: any) {
       const msg = (ex?.message || '').toLowerCase();
-      if (msg.includes('invalid') || msg.includes('unauthor') || msg.includes('401')) {
+      if (msg.includes('invalid') || msg.includes('unauthor') || msg.includes('401') || msg.includes('credential')) {
         setError('Email or password is incorrect. Please try again.');
       } else if (msg.includes('network') || msg.includes('failed to fetch')) {
         setError('Can\u2019t reach the server. Please check your internet and retry.');

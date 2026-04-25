@@ -601,6 +601,71 @@ async def google_session(body: GoogleSessionIn):
     return TokenOut(access_token=tok, user=User(**user_doc))
 
 
+# ============ FIREBASE BRIDGE ============
+class FirebaseBridgeIn(BaseModel):
+    id_token: str
+    name: Optional[str] = None
+    auth_provider: Optional[str] = None  # "password" | "google.com" | "apple.com"
+
+
+@api_router.post("/auth/firebase-bridge", response_model=TokenOut)
+async def firebase_bridge(body: FirebaseBridgeIn):
+    """Exchange a Firebase ID token for our backend JWT.
+
+    NOTE (security): For MVP we decode the token WITHOUT verifying the signature.
+    For production swap with `firebase-admin` (auth.verify_id_token) using a
+    Firebase service-account key, or validate against Google's JWKs.
+    """
+    raw = (body.id_token or "").strip()
+    if not raw:
+        raise HTTPException(400, "Missing id_token")
+    try:
+        claims = jwt.get_unverified_claims(raw)
+    except Exception:
+        raise HTTPException(401, "Could not parse Firebase token.")
+
+    email = (claims.get("email") or "").lower().strip()
+    if not email:
+        raise HTTPException(400, "Firebase token has no email claim.")
+    name = body.name or claims.get("name") or claims.get("displayName") or email.split("@")[0]
+    picture = claims.get("picture") or ""
+    provider = body.auth_provider or (claims.get("firebase") or {}).get("sign_in_provider") or "password"
+
+    existing = await db.users.find_one({"email": email})
+    if existing:
+        updates: Dict = {}
+        if name and not existing.get("name"):
+            updates["name"] = name
+        if picture and not existing.get("photo"):
+            updates["photo"] = picture
+        if provider and not existing.get("auth_provider"):
+            updates["auth_provider"] = provider
+        if updates:
+            await db.users.update_one({"user_id": existing["user_id"]}, {"$set": updates})
+        user_doc = await db.users.find_one({"user_id": existing["user_id"]}, {"_id": 0, "password": 0})
+    else:
+        new_uid = f"user_{uuid.uuid4().hex[:12]}"
+        await db.users.insert_one({
+            "user_id": new_uid,
+            "email": email,
+            "name": name,
+            "role": "customer",
+            "staff_role": "owner",
+            "phone": "",
+            "address": "",
+            "photo": picture,
+            "password": hash_password(secrets.token_urlsafe(24)),
+            "auth_provider": provider,
+            "firebase_uid": claims.get("sub") or claims.get("user_id") or "",
+            "created_at": datetime.now(timezone.utc),
+        })
+        user_doc = await db.users.find_one({"user_id": new_uid}, {"_id": 0, "password": 0})
+
+    tkn = create_token(user_doc["user_id"])
+    return TokenOut(access_token=tkn, user=User(**user_doc))
+
+
+
 # ============ SERVICE ROUTES ============
 @api_router.get("/services", response_model=List[Service])
 async def list_services(category: Optional[str] = None):

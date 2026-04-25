@@ -8,8 +8,10 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { BACKEND, useAuth } from '../auth';
 import { COLORS, SPACING, RADIUS } from '../theme';
+import { sendPasswordResetEmail } from 'firebase/auth';
+import { firebaseAuth } from '../firebase';
 
-type Stage = 'email' | 'code' | 'done';
+type Stage = 'email' | 'sent' | 'code' | 'done';
 
 export default function ForgotPassword() {
   const router = useRouter();
@@ -123,6 +125,31 @@ export default function ForgotPassword() {
                     <Text style={styles.ctaText}>Send reset code</Text>
                   </>
                 )}
+              </TouchableOpacity>
+            </View>
+          )}
+
+          {stage === 'sent' && (
+            <View style={styles.card}>
+              <View style={[styles.iconBig, { backgroundColor: COLORS.statusRunning + '1A' }]}>
+                <Ionicons name="mail-unread-outline" size={32} color={COLORS.statusRunning} />
+              </View>
+              <Text style={styles.h1}>Check your email</Text>
+              <Text style={styles.sub}>
+                We sent a password reset link to <Text style={{ fontWeight: '800' }}>{email}</Text>.
+                Tap the link from your inbox, choose a new password, then return here to sign in.
+              </Text>
+              {msg ? <Text style={styles.info}>{msg}</Text> : null}
+              <TouchableOpacity
+                testID="fp-back-to-login"
+                onPress={() => router.replace('/login')}
+                style={styles.cta}
+              >
+                <Ionicons name="log-in-outline" size={16} color="#fff" />
+                <Text style={styles.ctaText}>Back to sign in</Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={sendCode} disabled={loading} style={styles.resend} testID="fp-resend-link">
+                <Text style={styles.resendText}>Didn&apos;t get the email? Resend</Text>
               </TouchableOpacity>
             </View>
           )}

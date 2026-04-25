@@ -12,12 +12,18 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Link, useRouter } from 'expo-router';
-import { useAuth, Role } from '../auth';
+import { useAuth, Role, BACKEND } from '../auth';
 import { COLORS, SPACING, RADIUS } from '../theme';
 import SwiqLogo from '../components/SwiqLogo';
+import {
+  createUserWithEmailAndPassword,
+  updateProfile,
+} from 'firebase/auth';
+import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { firebaseAuth, firestoreDb } from '../firebase';
 
 export default function Register() {
-  const { register } = useAuth();
+  const { register, loginWithToken } = useAuth() as any;
   const router = useRouter();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -27,20 +33,74 @@ export default function Register() {
   const [error, setError] = useState<string | null>(null);
 
   const onSubmit = async () => {
-    if (!email || !password || !name) {
-      setError('Please fill all fields');
-      return;
-    }
+    const e = email.trim();
+    const n = name.trim();
+    if (!n || !e || !password) { setError('Please fill all fields.'); return; }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) { setError('That email address doesn\u2019t look valid.'); return; }
+    if (password.length < 6) { setError('Your password must be at least 6 characters long.'); return; }
+
     setLoading(true);
     setError(null);
-    try {
-      await register(email.trim(), password, name.trim(), role);
-      router.replace('/(tabs)');
-    } catch (e: any) {
-      setError(e.message || 'Registration failed');
-    } finally {
-      setLoading(false);
+
+    // For "Customer" sign-ups, use Firebase Auth + Firestore.
+    // For "Client/Staff" sign-ups, keep using the existing backend register (admin
+    // approves them, sets service_id, etc.) — Firebase isn't appropriate there.
+    if (role === 'customer') {
+      try {
+        const cred = await createUserWithEmailAndPassword(firebaseAuth, e, password);
+        try {
+          await updateProfile(cred.user, { displayName: n });
+        } catch { /* non-fatal */ }
+        // Write Firestore /users/{uid}
+        try {
+          await setDoc(doc(firestoreDb, 'users', cred.user.uid), {
+            uid: cred.user.uid,
+            name: n,
+            email: e,
+            authProvider: 'password',
+            createdAt: serverTimestamp(),
+          });
+        } catch (fsErr: any) {
+          // eslint-disable-next-line no-console
+          console.log('[firestore user write failed]', fsErr?.code || fsErr?.message);
+        }
+        // Bridge to backend JWT
+        const idToken = await cred.user.getIdToken();
+        const res = await fetch(`${BACKEND}/api/auth/firebase-bridge`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id_token: idToken, name: n, auth_provider: 'password' }),
+        });
+        const j = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(j?.detail || 'Sign-up bridge failed.');
+        if (j?.access_token && typeof loginWithToken === 'function') {
+          await loginWithToken(j.access_token, j.user);
+        }
+        router.replace('/(tabs)');
+      } catch (ex: any) {
+        const code = ex?.code || '';
+        if (code === 'auth/email-already-in-use') {
+          setError('An account with this email already exists. Please sign in instead.');
+        } else if (code === 'auth/weak-password') {
+          setError('That password is too weak. Try a stronger one (6+ characters).');
+        } else if (code === 'auth/invalid-email') {
+          setError('That email address looks invalid.');
+        } else if ((ex?.message || '').toLowerCase().includes('network')) {
+          setError('Can\u2019t reach the server. Check your connection.');
+        } else {
+          setError(ex?.message || 'Sign-up failed. Please try again.');
+        }
+      } finally { setLoading(false); }
+      return;
     }
+
+    // Staff/client path → legacy backend register (unchanged)
+    try {
+      await register(e, password, n, role);
+      router.replace('/(tabs)');
+    } catch (ex: any) {
+      setError(ex?.message || 'Registration failed.');
+    } finally { setLoading(false); }
   };
 
   const roles: Array<{ value: Role; label: string; hint: string }> = [

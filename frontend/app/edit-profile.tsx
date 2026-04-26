@@ -291,22 +291,6 @@ export default function EditProfile() {
                 <Text style={styles.label}>GOOGLE MAPS URL</Text>
                 <TextInput testID="edit-profile-map" value={svc.map_url || ''} onChangeText={(t) => updateSvc({ map_url: t })} style={styles.input} placeholder="https://maps.google.com/?q=Your+Address" placeholderTextColor={COLORS.textMuted} autoCapitalize="none" />
 
-                <TouchableOpacity
-                  testID="edit-profile-go-availability"
-                  onPress={() => router.push('/availability')}
-                  style={styles.availabilityLinkRow}
-                  activeOpacity={0.85}
-                >
-                  <View style={styles.availabilityIconWrap}>
-                    <Ionicons name="calendar-outline" size={18} color={COLORS.primary} />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.availabilityLinkTitle}>Availability (30 days)</Text>
-                    <Text style={styles.availabilityLinkSub}>Date-specific shifts, day-off, and working hours have moved here.</Text>
-                  </View>
-                  <Ionicons name="chevron-forward" size={16} color={COLORS.textMuted} />
-                </TouchableOpacity>
-
                 <Text style={styles.label}>GALLERY PHOTOS</Text>
                 <View style={styles.galleryWrap}>
                   {(svc.gallery || []).map((g: string, i: number) => (
@@ -383,22 +367,6 @@ const styles = StyleSheet.create({
   input: { borderWidth: 1, borderColor: COLORS.border, borderRadius: RADIUS.input, padding: SPACING.md, fontSize: 15, color: COLORS.textMain, backgroundColor: COLORS.surface, textAlignVertical: 'top', marginTop: 6 },
   pwdRow: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, padding: SPACING.md, backgroundColor: COLORS.surfaceMuted, borderRadius: RADIUS.input, marginTop: SPACING.md },
   pwdText: { flex: 1, fontSize: 14, fontWeight: '500', color: COLORS.primary },
-  availabilityLinkRow: {
-    flexDirection: 'row', alignItems: 'center', gap: SPACING.sm,
-    padding: SPACING.md,
-    backgroundColor: COLORS.accent + '14',
-    borderRadius: RADIUS.input,
-    borderWidth: 1, borderColor: COLORS.accent + '33',
-    marginTop: SPACING.md,
-  },
-  availabilityIconWrap: {
-    width: 36, height: 36, borderRadius: 12,
-    backgroundColor: COLORS.surface,
-    alignItems: 'center', justifyContent: 'center',
-    borderWidth: 1, borderColor: COLORS.border,
-  },
-  availabilityLinkTitle: { fontSize: 14, fontWeight: '700', color: COLORS.primary },
-  availabilityLinkSub: { fontSize: 11, color: COLORS.textMuted, marginTop: 2, lineHeight: 14 },
   svcPill: { paddingHorizontal: SPACING.md, paddingVertical: 8, borderRadius: RADIUS.pill, backgroundColor: COLORS.surfaceMuted },
   svcPillActive: { backgroundColor: COLORS.primary },
   svcPillText: { color: COLORS.textMain, fontSize: 13 },

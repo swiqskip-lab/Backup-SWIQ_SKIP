@@ -1016,12 +1016,31 @@ test_plan:
 
   - task: "Subscription enforcement on slots endpoint"
     implemented: true
-    working: false
+    working: true
     file: "/app/backend/server.py"
     stuck_count: 0
     priority: "high"
     needs_retesting: false
     status_history:
+      - working: true
+        agent: "testing"
+        comment: |
+          RE-TEST 2026-04-27: Focused verification of the one-line fix
+          `doc.pop("bank_details", None)` in get_sub_config() at server.py:1871.
+          Both previously-failing scenarios now PASS against the public preview URL.
+            R1 ✅ POST /api/auth/login admin@queuelive.com/admin123 → 200.
+                 GET /api/admin/subscription/config → 200.
+                 Response keys = ['enabled','plans','free_trial_days','payment_mode',
+                                  'razorpay_key_id']. NO top-level `bank_details` key.
+            R2 ✅ PUT /api/admin/subscription/config
+                 {"enabled": false, "free_trial_days": 14, "payment_mode": "mock"}
+                 → 200. Response keys = ['enabled','plans','free_trial_days',
+                                         'payment_mode','razorpay_key_id']. NO
+                 top-level `bank_details` key.
+          The stale legacy field is now stripped on every read, so both GET and
+          PUT admin endpoints return a clean payload. Marking task working: true.
+          No backend code was modified by the testing agent (fix was already
+          in place before this re-test).
       - working: false
         agent: "testing"
         comment: |

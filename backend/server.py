@@ -1868,6 +1868,7 @@ async def get_sub_config() -> Dict:
         await db.subscription_config.insert_one(default)
         doc = default
     doc.pop("_id", None)
+    doc.pop("bank_details", None)  # Legacy field — no longer surfaced
     return doc
 
 async def ensure_trial_for_user(user_id: str) -> Dict:

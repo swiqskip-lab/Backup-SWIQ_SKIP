@@ -1743,3 +1743,91 @@ agent_communication:
       FINAL state reset: subscription config enabled=false, doctor & stylist services
       set to status="running", TEST50 promo deleted, temporary assistant user cleaned up.
       No backend code was modified.
+
+
+  - task: "No-published-availability hides dates/slots and blocks booking"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: |
+          Verified end-to-end via /app/backend_test.py against the public preview URL
+          (2026-04-27). 12/12 assertions PASS. No backend code modified.
+
+          SETUP — Captured original svc_demo_clinic shifts BEFORE mutating:
+            orig_shifts = [{"label":"Full day","start":"09:00","end":"17:00",
+                            "enabled":true,"slot_minutes":15}]
+            orig_date_shift_overrides = {"2026-04-23": [...]} (1 key)
+
+            T0   Logins admin/doctor/customer -> all 200. ✅
+
+            T1   GET /api/services/svc_demo_clinic (customer token)
+                 -> 200, response.has_published_availability == True ✅
+
+            T2   GET /api/services/svc_demo_clinic/slots?date=2026-05-04
+                 (TODAY+7 IST, computed from Asia/Kolkata +05:30 offset)
+                 -> 200, available=True, 32 slots. ✅
+
+            T3   POST /api/services/svc_demo_clinic/availability (doctor)
+                 body = {"shifts":[], "date_shift_overrides":{}}
+                 -> 200. Service now has no published availability. ✅
+
+            T4   GET /api/services (customer) -> 200.
+                 svc_demo_clinic row found, has_published_availability == False. ✅
+
+            T5   GET /api/services/svc_demo_clinic (customer)
+                 -> 200, has_published_availability == False. ✅
+
+            T6   GET /api/services/svc_demo_clinic/slots?date=2026-05-04
+                 -> 200, available=False,
+                    reason="No shifts configured for this date", slots=[]. ✅
+
+            T7   POST /api/appointments (customer) with
+                 {"service_id":"svc_demo_clinic","scheduled_date":"2026-05-04",
+                  "scheduled_time":"10:00"}
+                 -> 400, detail=
+                 "Provider has not published availability yet. Please check back later." ✅
+
+            T8   POST /api/appointments (customer) with
+                 {"service_id":"svc_demo_clinic"}   (live queue)
+                 -> 400, detail=
+                 "Provider has not published availability yet. Please check back later." ✅
+
+            T9   Restore POST /availability (doctor) with captured orig_shifts +
+                 orig_date_shift_overrides -> 200.
+                 T9a GET /services/svc_demo_clinic
+                     -> has_published_availability == True (restored) ✅
+                 T9b GET /slots?date=2026-05-04
+                     -> available=True, 32 slots ✅
+
+            T10  Regression logins admin/doctor/demo -> 200/200/200. ✅
+
+          Implementation confirmed (read-only review):
+            - server.py:785-807  `_shifts_for_date()` returns [] when service has
+              no shifts and no per-date overrides (no legacy working_hours fallback).
+            - server.py:809-829  `_has_any_availability()` scans default shifts and
+              every date_shift_overrides bucket for at least one enabled shift with
+              end>start.
+            - server.py:109      `has_published_availability: bool = False` on
+              Service model (computed field).
+            - server.py:680,688,698  Set explicitly on GET /services list, GET
+              /services/by-code/{X} and GET /services/{id}.
+            - server.py:985-986  POST /api/appointments rejects both scheduled
+              and live-queue bookings with 400 when _has_any_availability is False.
+
+          Final state: svc_demo_clinic restored to original shifts + overrides.
+
+agent_communication:
+  - agent: "testing"
+    message: |
+      "No-published-availability hides dates/slots and blocks booking" regression
+      (2026-04-27): 12/12 PASS against the public preview URL via
+      /app/backend_test.py. All 10 review-request scenarios (T1..T10) verified
+      including restore step. Service was fully restored to its original
+      single-shift 09:00-17:00 slot_minutes=15 configuration plus its
+      date_shift_overrides key for 2026-04-23. No backend code modified.

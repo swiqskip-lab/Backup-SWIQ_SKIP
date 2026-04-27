@@ -245,13 +245,23 @@ export default function ServiceDetail() {
           <View style={styles.calendarBox}>
             <View style={styles.calendarHeader}>
               <Text style={styles.calTitle}>BOOK AHEAD · NEXT 30 DAYS</Text>
-              {selectedDate ? (
+              {selectedDate && service.has_published_availability ? (
                 <TouchableOpacity onPress={() => { setSelectedDate(null); setSlots([]); setSelectedSlot(null); }}>
                   <Text style={styles.clearText}>Clear</Text>
                 </TouchableOpacity>
               ) : null}
             </View>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+            {!service.has_published_availability ? (
+              <View style={styles.noAvailBox} testID="service-no-availability">
+                <Ionicons name="calendar-outline" size={28} color={COLORS.textMuted} />
+                <Text style={styles.noAvailTitle}>No availability published yet</Text>
+                <Text style={styles.noAvailText}>
+                  {`The provider hasn't set their working hours yet. Dates and time slots will appear once they publish availability. Please check back later.`}
+                </Text>
+              </View>
+            ) : (
+              <>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
               {next30Days.map((d) => {
                 const iso = d.toISOString().slice(0, 10);
                 const unavail = (service.unavailable_dates || []).includes(iso);
@@ -385,17 +395,20 @@ export default function ServiceDetail() {
               )
             ) : null}
             {slotsLoading ? <ActivityIndicator color={COLORS.primary} style={{ marginTop: SPACING.md }} /> : null}
+              </>
+            )}
           </View>
 
           <TouchableOpacity
             testID="service-book-btn"
-            style={[styles.bookBtn, (status === 'closed' || booking) && { opacity: 0.5 }]}
+            style={[styles.bookBtn, (status === 'closed' || booking || !service.has_published_availability) && { opacity: 0.5 }]}
             onPress={onBook}
-            disabled={status === 'closed' || booking}
+            disabled={status === 'closed' || booking || !service.has_published_availability}
           >
             {booking ? <ActivityIndicator color="#fff" /> : (
               <Text style={styles.bookBtnText}>
-                {status === 'closed' ? 'Service closed' :
+                {!service.has_published_availability ? 'Awaiting provider availability' :
+                  status === 'closed' ? 'Service closed' :
                   isReschedule ?
                     (selectedDate && selectedSlot
                       ? `Reschedule to ${prettyDate(selectedDate)} at ${to12h(selectedSlot)}`
@@ -658,6 +671,25 @@ const styles = StyleSheet.create({
     marginTop: SPACING.sm,
     marginBottom: 4,
     textAlign: 'center',
+  },
+  noAvailBox: {
+    alignItems: 'center',
+    paddingVertical: SPACING.lg,
+    paddingHorizontal: SPACING.md,
+    gap: 8,
+  },
+  noAvailTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: COLORS.primary,
+    marginTop: 4,
+  },
+  noAvailText: {
+    fontSize: 12,
+    color: COLORS.textMuted,
+    textAlign: 'center',
+    lineHeight: 17,
+    paddingHorizontal: SPACING.sm,
   },
   slotTopRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   slotDot: { width: 7, height: 7, borderRadius: 4 },

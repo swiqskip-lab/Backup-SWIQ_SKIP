@@ -1,253 +1,209 @@
-"""
-Backend test: Past time slot lock-out (server-time enforcement).
-
-Targets:
-- GET /api/services/{service_id}/slots — includes `past`, `timezone`, `server_now`, `server_now_hhmm`
-- POST /api/appointments — rejects past-dated scheduled bookings with 400
-- Live-queue bookings unaffected
-- Regression: admin/doctor/demo logins
-"""
-
-import os
+"""Backend tests — No-published-availability hides dates/slots and blocks booking."""
 import sys
-from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
-
+from datetime import datetime, timedelta, timezone as dt_tz
 import requests
-from pymongo import MongoClient
-from dotenv import load_dotenv
-
-load_dotenv("/app/backend/.env")
-MONGO_URL = os.environ.get("MONGO_URL", "mongodb://localhost:27017")
-DB_NAME = os.environ.get("DB_NAME", "test_database")
 
 FRONTEND_ENV = "/app/frontend/.env"
-BASE_URL = None
-with open(FRONTEND_ENV) as f:
-    for line in f:
-        line = line.strip()
-        if line.startswith("EXPO_PUBLIC_BACKEND_URL="):
-            BASE_URL = line.split("=", 1)[1].strip().strip('"').strip("'")
-            break
-if not BASE_URL:
-    print("Could not determine EXPO_PUBLIC_BACKEND_URL")
+BASE = None
+try:
+    with open(FRONTEND_ENV) as f:
+        for line in f:
+            if line.startswith("EXPO_PUBLIC_BACKEND_URL="):
+                BASE = line.split("=", 1)[1].strip().strip('"').rstrip("/")
+                break
+except Exception:
+    pass
+if not BASE:
+    print("Could not read EXPO_PUBLIC_BACKEND_URL from frontend/.env", file=sys.stderr)
     sys.exit(1)
 
-API = BASE_URL.rstrip("/") + "/api"
-print(f"Using API: {API}")
+API = f"{BASE}/api"
+print(f"Testing against: {API}")
 
+DOCTOR = {"email": "doctor@queuelive.com", "password": "doctor123"}
+CUSTOMER = {"email": "demo@queuelive.com", "password": "demo123"}
+ADMIN = {"email": "admin@queuelive.com", "password": "admin123"}
 SERVICE_ID = "svc_demo_clinic"
 
 results = []
 
-def rec(name, ok, detail=""):
-    status = "PASS" if ok else "FAIL"
-    print(f"[{status}] {name} {('- ' + detail) if detail else ''}")
+
+def log(name, ok, detail=""):
+    mark = "PASS" if ok else "FAIL"
+    msg = f"[{mark}] {name}" + (f" — {detail}" if detail else "")
+    print(msg)
     results.append((name, ok, detail))
 
 
-def login(email, password):
-    r = requests.post(f"{API}/auth/login", json={"email": email, "password": password}, timeout=30)
+def login(creds):
+    r = requests.post(f"{API}/auth/login", json=creds, timeout=30)
     r.raise_for_status()
     return r.json()["access_token"]
 
 
-# ---------- T6: logins ----------
+def auth(tok):
+    return {"Authorization": f"Bearer {tok}"}
+
+
+def future_ist_date(days_out=7):
+    ist = dt_tz(timedelta(hours=5, minutes=30))
+    return (datetime.now(ist) + timedelta(days=days_out)).strftime("%Y-%m-%d")
+
+
+# ---------- T0 — setup ----------
+doctor_tok = login(DOCTOR)
+customer_tok = login(CUSTOMER)
+admin_tok = login(ADMIN)
+log("T0 logins (admin/doctor/customer)", True)
+
+target_date = future_ist_date(7)
+print(f"Using target date (TODAY+7 IST): {target_date}")
+
+# Capture ORIGINAL shifts and overrides BEFORE T3
+r = requests.get(f"{API}/services/{SERVICE_ID}", headers=auth(customer_tok), timeout=30)
+assert r.status_code == 200, r.text
+orig_service = r.json()
+orig_shifts = orig_service.get("shifts") or []
+orig_overrides = orig_service.get("date_shift_overrides") or {}
+print(f"Captured original shifts ({len(orig_shifts)}): {orig_shifts}")
+print(f"Captured original overrides: {list(orig_overrides.keys()) if orig_overrides else 'none'}")
+
+# ---------- T1 ----------
 try:
-    admin_token = login("admin@queuelive.com", "admin123")
-    rec("T6 admin login", True)
+    r = requests.get(f"{API}/services/{SERVICE_ID}", headers=auth(customer_tok), timeout=30)
+    j = r.json()
+    ok = r.status_code == 200 and j.get("has_published_availability") is True
+    log("T1 GET /services/svc_demo_clinic → has_published_availability True", ok,
+        f"status={r.status_code}, hpa={j.get('has_published_availability')!r}")
 except Exception as e:
-    rec("T6 admin login", False, str(e))
-    admin_token = None
-
-try:
-    doctor_token = login("doctor@queuelive.com", "doctor123")
-    rec("T6 doctor login", True)
-except Exception as e:
-    rec("T6 doctor login", False, str(e))
-    doctor_token = None
-
-try:
-    customer_token = login("demo@queuelive.com", "demo123")
-    rec("T6 demo login", True)
-except Exception as e:
-    rec("T6 demo login", False, str(e))
-    customer_token = None
-
-if customer_token is None:
-    print("Cannot continue without customer token")
-    sys.exit(1)
-
-C_HDRS = {"Authorization": f"Bearer {customer_token}"}
-
-IST = ZoneInfo("Asia/Kolkata")
-now_ist = datetime.now(IST)
-today_ist = now_ist.date().isoformat()
-today_plus7_ist = (now_ist.date() + timedelta(days=7)).isoformat()
-current_hhmm = now_ist.strftime("%H:%M")
-print(f"IST now: {now_ist.isoformat()} | today={today_ist} | +7={today_plus7_ist} | hhmm={current_hhmm}")
-
-def _minutes(hhmm):
-    h, m = hhmm.split(":")
-    return int(h) * 60 + int(m)
-
-# ---------- T1: slots for TODAY in IST ----------
-srv_hhmm = current_hhmm
-try:
-    r = requests.get(f"{API}/services/{SERVICE_ID}/slots",
-                     params={"date": today_ist}, headers=C_HDRS, timeout=30)
-    r.raise_for_status()
-    data = r.json()
-
-    tz_ok = data.get("timezone") == "Asia/Kolkata"
-    rec("T1 timezone == Asia/Kolkata", tz_ok, f"got={data.get('timezone')}")
-
-    srv_hhmm = data.get("server_now_hhmm", current_hhmm)
-    try:
-        diff = abs(_minutes(srv_hhmm) - _minutes(current_hhmm))
-        diff = min(diff, 1440 - diff)
-        hhmm_ok = diff <= 2
-        rec("T1 server_now_hhmm within ±2 minutes", hhmm_ok,
-            f"server={srv_hhmm} local={current_hhmm} diff={diff}min")
-    except Exception as e:
-        rec("T1 server_now_hhmm parseable", False, f"server_now_hhmm={srv_hhmm} err={e}")
-
-    srv_now_iso = data.get("server_now", "")
-    rec("T1 server_now ISO with tz", ("+" in srv_now_iso or "Z" in srv_now_iso) and "T" in srv_now_iso,
-        f"server_now={srv_now_iso}")
-
-    slots = data.get("slots", [])
-    if not data.get("available", False):
-        print(f"  NOTE: slots.available={data.get('available')} reason={data.get('reason')}")
-    past_violations = []
-    future_violations = []
-    for s in slots:
-        t = s["time"]
-        past = s.get("past")
-        avail = s.get("available")
-        if t < srv_hhmm:
-            if past is not True:
-                past_violations.append(f"slot {t}: past={past} (expected True)")
-            if avail is not False:
-                past_violations.append(f"slot {t}: available={avail} (expected False)")
-        elif t > srv_hhmm:
-            if past is not False:
-                future_violations.append(f"slot {t}: past={past} (expected False)")
-    rec("T1 past slots correctly flagged past=True & available=False",
-        len(past_violations) == 0,
-        "; ".join(past_violations[:5]))
-    rec("T1 future slots flagged past=False",
-        len(future_violations) == 0,
-        "; ".join(future_violations[:5]))
-    print(f"  Total slots today: {len(slots)} | past slots count: {sum(1 for s in slots if s.get('past'))}")
-except Exception as e:
-    rec("T1 GET slots today IST", False, repr(e))
+    log("T1", False, str(e))
 
 # ---------- T2 ----------
 try:
-    r = requests.get(f"{API}/services/{SERVICE_ID}/slots",
-                     params={"date": today_plus7_ist}, headers=C_HDRS, timeout=30)
-    r.raise_for_status()
-    data2 = r.json()
-    slots2 = data2.get("slots", [])
-    non_past = all(s.get("past") is False for s in slots2)
-    rec("T2 every slot.past == False for TODAY+7",
-        non_past and len(slots2) > 0,
-        f"slots_count={len(slots2)} available={data2.get('available')} reason={data2.get('reason')}")
+    r = requests.get(f"{API}/services/{SERVICE_ID}/slots?date={target_date}",
+                     headers=auth(customer_tok), timeout=30)
+    j = r.json()
+    ok = r.status_code == 200 and j.get("available") is True and len(j.get("slots", [])) > 0
+    log(f"T2 GET /slots?date={target_date} → available=True, slots non-empty", ok,
+        f"status={r.status_code}, available={j.get('available')}, slots={len(j.get('slots', []))}")
 except Exception as e:
-    rec("T2 GET slots today+7 IST", False, repr(e))
+    log("T2", False, str(e))
 
-# ---------- T3: Past time booking ----------
+# ---------- T3 ----------
+try:
+    r = requests.post(f"{API}/services/{SERVICE_ID}/availability",
+                      json={"shifts": [], "date_shift_overrides": {}},
+                      headers=auth(doctor_tok), timeout=30)
+    log("T3 POST /availability with empty shifts", r.status_code == 200,
+        f"status={r.status_code}")
+except Exception as e:
+    log("T3", False, str(e))
+
+# ---------- T4 ----------
+try:
+    r = requests.get(f"{API}/services", headers=auth(customer_tok), timeout=30)
+    services = r.json()
+    svc = next((s for s in services if s.get("service_id") == SERVICE_ID), None)
+    ok = (r.status_code == 200 and svc is not None
+          and svc.get("has_published_availability") is False)
+    log("T4 GET /services list → svc has_published_availability == False", ok,
+        f"status={r.status_code}, found={svc is not None}, hpa={svc.get('has_published_availability') if svc else None}")
+except Exception as e:
+    log("T4", False, str(e))
+
+# ---------- T5 ----------
+try:
+    r = requests.get(f"{API}/services/{SERVICE_ID}", headers=auth(customer_tok), timeout=30)
+    j = r.json()
+    ok = r.status_code == 200 and j.get("has_published_availability") is False
+    log("T5 GET /services/svc_demo_clinic → has_published_availability == False", ok,
+        f"status={r.status_code}, hpa={j.get('has_published_availability')!r}")
+except Exception as e:
+    log("T5", False, str(e))
+
+# ---------- T6 ----------
+try:
+    r = requests.get(f"{API}/services/{SERVICE_ID}/slots?date={target_date}",
+                     headers=auth(customer_tok), timeout=30)
+    j = r.json()
+    ok = (r.status_code == 200 and j.get("available") is False
+          and j.get("reason") == "No shifts configured for this date"
+          and j.get("slots") == [])
+    log("T6 GET /slots → available=False, reason match, slots==[]", ok,
+        f"status={r.status_code}, available={j.get('available')}, reason={j.get('reason')!r}, slots_len={len(j.get('slots', []))}")
+except Exception as e:
+    log("T6", False, str(e))
+
+# ---------- T7 ----------
 try:
     r = requests.post(f"{API}/appointments",
-                      json={"service_id": SERVICE_ID,
-                            "scheduled_date": today_ist,
-                            "scheduled_time": "00:01"},
-                      headers=C_HDRS, timeout=30)
+                      json={"service_id": SERVICE_ID, "scheduled_date": target_date, "scheduled_time": "10:00"},
+                      headers=auth(customer_tok), timeout=30)
     try:
-        body = r.json()
+        detail = r.json().get("detail", "")
     except Exception:
-        body = {"raw": r.text}
-    detail = (body or {}).get("detail", "")
-    ok = r.status_code == 400 and isinstance(detail, str) and detail.startswith("This time slot has already passed.")
-    rec("T3 POST /appointments past slot → 400 with spec detail",
-        ok, f"status={r.status_code} detail={detail!r}")
+        detail = r.text
+    ok = r.status_code == 400 and str(detail).startswith("Provider has not published availability yet.")
+    log("T7 POST /appointments (scheduled) → 400 with 'Provider has not published availability yet.'", ok,
+        f"status={r.status_code}, detail={detail!r}")
 except Exception as e:
-    rec("T3 POST past slot", False, repr(e))
+    log("T7", False, str(e))
 
-# ---------- T4: Future valid ----------
-future_appt_id = None
-try:
-    r = requests.post(f"{API}/appointments",
-                      json={"service_id": SERVICE_ID,
-                            "scheduled_date": today_plus7_ist,
-                            "scheduled_time": "10:00"},
-                      headers=C_HDRS, timeout=30)
-    ok = r.status_code == 200
-    if ok:
-        j = r.json()
-        future_appt_id = j.get("appointment_id")
-        rec("T4 POST future slot (TODAY+7 10:00) → 200",
-            future_appt_id is not None,
-            f"appt_id={future_appt_id} scheduled_date={j.get('scheduled_date')} scheduled_time={j.get('scheduled_time')}")
-    else:
-        try:
-            detail = r.json()
-        except Exception:
-            detail = r.text
-        rec("T4 POST future slot → 200", False, f"status={r.status_code} body={detail}")
-except Exception as e:
-    rec("T4 POST future slot", False, repr(e))
-
-# ---------- T5: Live queue ----------
-livequeue_appt_id = None
+# ---------- T8 ----------
 try:
     r = requests.post(f"{API}/appointments",
                       json={"service_id": SERVICE_ID},
-                      headers=C_HDRS, timeout=30)
-    if r.status_code == 200:
-        j = r.json()
-        livequeue_appt_id = j.get("appointment_id")
-        rec("T5 POST live queue (no scheduled) → 200",
-            livequeue_appt_id is not None,
-            f"appt_id={livequeue_appt_id} status={j.get('status')}")
-    else:
-        try:
-            jbody = r.json()
-        except Exception:
-            jbody = {"raw": r.text}
-        detail_lc = str(jbody.get("detail", "")).lower()
-        if r.status_code == 400 and "already in queue" in detail_lc:
-            rec("T5 POST live queue — demo already in queue (acceptable signal)",
-                True,
-                "Live-queue path reached app-level constraint (not rejected by past-time check).")
-        else:
-            rec("T5 POST live queue", False, f"status={r.status_code} body={jbody}")
+                      headers=auth(customer_tok), timeout=30)
+    try:
+        detail = r.json().get("detail", "")
+    except Exception:
+        detail = r.text
+    ok = r.status_code == 400 and str(detail).startswith("Provider has not published availability yet.")
+    log("T8 POST /appointments (live-queue) → 400 with 'Provider has not published availability yet.'", ok,
+        f"status={r.status_code}, detail={detail!r}")
 except Exception as e:
-    rec("T5 POST live queue", False, repr(e))
+    log("T8", False, str(e))
 
-# ---------- Cleanup ----------
+# ---------- T9 — restore ----------
 try:
-    client = MongoClient(MONGO_URL)
-    dbm = client[DB_NAME]
-    cleaned = 0
-    if future_appt_id:
-        res = dbm.appointments.delete_one({"appointment_id": future_appt_id})
-        cleaned += res.deleted_count
-    if livequeue_appt_id:
-        res = dbm.appointments.delete_one({"appointment_id": livequeue_appt_id})
-        cleaned += res.deleted_count
-    print(f"Cleanup: removed {cleaned} test appointment(s).")
-    client.close()
+    restore_body = {"shifts": orig_shifts, "date_shift_overrides": orig_overrides}
+    r = requests.post(f"{API}/services/{SERVICE_ID}/availability",
+                      json=restore_body, headers=auth(doctor_tok), timeout=30)
+    if r.status_code != 200:
+        log("T9 restore POST /availability", False, f"status={r.status_code}, body={r.text[:200]}")
+    else:
+        r = requests.get(f"{API}/services/{SERVICE_ID}", headers=auth(customer_tok), timeout=30)
+        j = r.json()
+        hpa_ok = r.status_code == 200 and j.get("has_published_availability") is True
+        log("T9a GET /services/svc_demo_clinic → has_published_availability == True (restored)", hpa_ok,
+            f"status={r.status_code}, hpa={j.get('has_published_availability')!r}")
+        r = requests.get(f"{API}/services/{SERVICE_ID}/slots?date={target_date}",
+                         headers=auth(customer_tok), timeout=30)
+        j = r.json()
+        slots_ok = r.status_code == 200 and j.get("available") is True and len(j.get("slots", [])) > 0
+        log("T9b GET /slots after restore → available=True, slots non-empty", slots_ok,
+            f"status={r.status_code}, available={j.get('available')}, slots={len(j.get('slots', []))}")
 except Exception as e:
-    print(f"Cleanup error: {e}")
+    log("T9 restore", False, str(e))
 
-# ---------- Summary ----------
+# ---------- T10 ----------
+try:
+    rA = requests.post(f"{API}/auth/login", json=ADMIN, timeout=30)
+    rD = requests.post(f"{API}/auth/login", json=DOCTOR, timeout=30)
+    rC = requests.post(f"{API}/auth/login", json=CUSTOMER, timeout=30)
+    ok = rA.status_code == 200 and rD.status_code == 200 and rC.status_code == 200
+    log("T10 Regression logins admin/doctor/demo", ok,
+        f"admin={rA.status_code}, doctor={rD.status_code}, customer={rC.status_code}")
+except Exception as e:
+    log("T10", False, str(e))
+
+
+print("\n" + "=" * 60)
 passed = sum(1 for _, ok, _ in results if ok)
 total = len(results)
-print(f"\n===== {passed}/{total} PASS =====")
-for name, ok, detail in results:
-    if not ok:
-        print(f"  FAIL: {name} - {detail}")
+print(f"RESULTS: {passed}/{total} passed")
+for name, ok, _d in results:
+    mark = "PASS" if ok else "FAIL"
+    print(f"  [{mark}] {name}")
 
 sys.exit(0 if passed == total else 1)

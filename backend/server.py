@@ -105,6 +105,8 @@ class Service(BaseModel):
     date_shift_overrides: Dict[str, List[Shift]] = Field(default_factory=dict)
     unavailable_dates: List[str] = Field(default_factory=list)
     unavailable_slots: Dict[str, List[str]] = Field(default_factory=dict)
+    timezone: Optional[str] = "Asia/Kolkata"
+    has_published_availability: bool = False  # computed: True iff any enabled shift exists
     created_at: datetime
 
 class AvailabilityUpdateIn(BaseModel):
@@ -674,6 +676,8 @@ async def list_services(category: Optional[str] = None):
     if category:
         q["category"] = category
     docs = await db.services.find(q, {"_id": 0}).sort("created_at", 1).to_list(500)
+    for d in docs:
+        d["has_published_availability"] = _has_any_availability(d)
     return [Service(**d) for d in docs]
 
 @api_router.get("/services/by-code/{code}", response_model=Service)
@@ -681,6 +685,7 @@ async def get_service_by_code(code: str):
     doc = await db.services.find_one({"client_code": code.upper()}, {"_id": 0})
     if not doc:
         raise HTTPException(404, "Invalid code")
+    doc["has_published_availability"] = _has_any_availability(doc)
     return Service(**doc)
 
 @api_router.get("/services/{service_id}", response_model=Service)
@@ -690,6 +695,7 @@ async def get_service(service_id: str):
     doc = await db.services.find_one({"service_id": service_id}, {"_id": 0})
     if not doc:
         raise HTTPException(404, "Service not found")
+    doc["has_published_availability"] = _has_any_availability(doc)
     return Service(**doc)
 
 @api_router.post("/services", response_model=Service)
@@ -777,20 +783,17 @@ def _fmt(mins: int) -> str:
     return f"{(mins // 60) % 24:02d}:{mins % 60:02d}"
 
 def _shifts_for_date(service: Dict, date: str) -> List[Dict]:
-    """Return enabled shifts for the given date. Per-date overrides win, else default shifts,
-    else fall back to a single shift built from legacy working_hours_start/end."""
+    """Return enabled shifts for the given date. Per-date overrides win, else default shifts.
+    Returns an empty list when the provider has not published any availability —
+    we no longer fall back to legacy working_hours_start/end so brand-new services
+    correctly show "no slots" until the client schedules availability."""
     overrides = service.get("date_shift_overrides") or {}
     if date in overrides and overrides[date]:
         raw = overrides[date]
     elif service.get("shifts"):
         raw = service["shifts"]
     else:
-        raw = [{
-            "label": "Default",
-            "start": service.get("working_hours_start", "09:00"),
-            "end": service.get("working_hours_end", "18:00"),
-            "enabled": True,
-        }]
+        raw = []
     # Only keep enabled shifts with a valid HH:MM window.
     out: List[Dict] = []
     for s in raw:
@@ -802,6 +805,28 @@ def _shifts_for_date(service: Dict, date: str) -> List[Dict]:
         except Exception:
             continue
     return out
+
+def _has_any_availability(service: Dict) -> bool:
+    """True iff the provider has published at least one enabled shift —
+    either in their default `shifts` array or in any per-date override."""
+    for sh in (service.get("shifts") or []):
+        if not sh.get("enabled", True):
+            continue
+        try:
+            if _minutes(sh["end"]) > _minutes(sh["start"]):
+                return True
+        except Exception:
+            continue
+    for _date, shifts in (service.get("date_shift_overrides") or {}).items():
+        for sh in (shifts or []):
+            if not sh.get("enabled", True):
+                continue
+            try:
+                if _minutes(sh["end"]) > _minutes(sh["start"]):
+                    return True
+            except Exception:
+                continue
+    return False
 
 # ============ TIME / TIMEZONE HELPERS ============
 # Server time (UTC) is the source of truth. Each service has a local timezone
@@ -956,6 +981,9 @@ async def book(body: BookIn, user: User = Depends(get_current_user)):
         raise HTTPException(404, "Service not found")
     if service["status"] == "closed":
         raise HTTPException(400, "Service is closed")
+    # Block all bookings (scheduled + live-queue) until provider publishes availability
+    if not _has_any_availability(service):
+        raise HTTPException(400, "Provider has not published availability yet. Please check back later.")
     # Reject scheduled bookings whose date+time has already passed (server-time check)
     if body.scheduled_date and body.scheduled_time:
         if _is_past_slot(service, body.scheduled_date, body.scheduled_time):

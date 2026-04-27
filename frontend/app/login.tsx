@@ -20,8 +20,34 @@ import {
   signInWithEmailAndPassword,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithCredential,
 } from 'firebase/auth';
 import { firebaseAuth } from '../firebase';
+
+// Web Client ID from google-services.json (oauth_client.client_type == 3 entry).
+// Used for native Google Sign-In to obtain an idToken that Firebase will accept
+// via signInWithCredential(GoogleAuthProvider.credential(idToken)).
+const GOOGLE_WEB_CLIENT_ID =
+  '929824695504-qpred0bhjc9ndgoq11ss1c42v7eb9keh.apps.googleusercontent.com';
+
+// Native Google Sign-In is loaded lazily so the web bundle never tries to import
+// the Android/iOS native module (which has no web shim).
+let GoogleSigninModule: any = null;
+let googleSigninConfigured = false;
+async function loadAndConfigureGoogleSignin() {
+  if (Platform.OS === 'web') return null;
+  if (!GoogleSigninModule) {
+    GoogleSigninModule = await import('@react-native-google-signin/google-signin');
+  }
+  if (!googleSigninConfigured) {
+    GoogleSigninModule.GoogleSignin.configure({
+      webClientId: GOOGLE_WEB_CLIENT_ID,
+      offlineAccess: false,
+    });
+    googleSigninConfigured = true;
+  }
+  return GoogleSigninModule;
+}
 
 export default function Login() {
   const { login, loginWithToken } = useAuth() as any;
@@ -74,22 +100,52 @@ export default function Login() {
   }, []);
 
   const onGoogle = async () => {
-    if (Platform.OS !== 'web') {
-      setError('Google sign-in via Firebase popup is web-only in this preview. On native, use email or build with EAS.');
-      return;
-    }
     setError(null);
     setGoogleLoading(true);
     try {
-      const provider = new GoogleAuthProvider();
-      const cred = await signInWithPopup(firebaseAuth, provider);
-      const idToken = await cred.user.getIdToken();
+      let idToken: string;
+      let displayName = '';
+
+      if (Platform.OS === 'web') {
+        // Web: Firebase popup flow (works in dev preview / web build)
+        const provider = new GoogleAuthProvider();
+        const cred = await signInWithPopup(firebaseAuth, provider);
+        idToken = await cred.user.getIdToken();
+        displayName = cred.user.displayName || '';
+      } else {
+        // Native (Android/iOS): @react-native-google-signin
+        // 1. Trigger native Google Sign-In modal → idToken
+        // 2. Pass idToken to Firebase via signInWithCredential(GoogleAuthProvider.credential(idToken))
+        // 3. Then bridge to backend for our own JWT
+        const mod = await loadAndConfigureGoogleSignin();
+        if (!mod) throw new Error('Google Sign-In is not available on this build.');
+        const { GoogleSignin } = mod;
+        // Make sure Play Services are present (Android only — silently passes on iOS)
+        try { await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true }); } catch {}
+        // Some users may already be signed-in from a previous session — clear so the picker shows
+        try { await GoogleSignin.signOut(); } catch {}
+        const result: any = await GoogleSignin.signIn();
+        // Library v16+ wraps result in { type: 'success', data: {...} }; older versions return the object flat
+        const data = result?.data ?? result;
+        const nativeIdToken: string | undefined = data?.idToken;
+        const userInfo = data?.user || {};
+        if (!nativeIdToken) {
+          throw new Error('Google did not return an ID token. Please try again.');
+        }
+        // Hand the idToken to Firebase
+        const credential = GoogleAuthProvider.credential(nativeIdToken);
+        const fbCred = await signInWithCredential(firebaseAuth, credential);
+        idToken = await fbCred.user.getIdToken();
+        displayName = fbCred.user.displayName || userInfo?.name || '';
+      }
+
+      // Bridge Firebase ID token to our backend for our own JWT
       const res = await fetch(`${BACKEND}/api/auth/firebase-bridge`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           id_token: idToken,
-          name: cred.user.displayName || '',
+          name: displayName,
           auth_provider: 'google.com',
         }),
       });
@@ -103,10 +159,16 @@ export default function Login() {
       // eslint-disable-next-line no-console
       console.log('[google signin]', ex?.code || ex?.message);
       const code = ex?.code || '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      // statusCodes from @react-native-google-signin
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request' ||
+          code === 'SIGN_IN_CANCELLED' || code === '12501') {
         // User aborted — silent
       } else if (code === 'auth/unauthorized-domain') {
         setError('This domain is not authorised in Firebase Console. Add it under Authentication → Settings → Authorised domains.');
+      } else if (code === 'PLAY_SERVICES_NOT_AVAILABLE') {
+        setError('Google Play Services are not available on this device.');
+      } else if (code === 'DEVELOPER_ERROR' || code === '10') {
+        setError('Google Sign-In configuration error. The SHA-1 fingerprint of this build is not registered in Firebase. Please rebuild the APK after updating Firebase.');
       } else {
         setError(ex?.message || 'Could not sign in with Google.');
       }

@@ -1007,12 +1007,107 @@ metadata:
             T6 Regression — existing /api/auth/login email/password flow still works
                for admin/doctor/demo creds; /api/auth/google/session shape unchanged.
 
+  - task: "Past time slot lock-out (server-time enforcement)"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: |
+          Verified end-to-end via /app/backend_test.py against the public preview URL
+          (2026-04-27). 12/12 assertions PASS — covers every scenario in the review
+          request. No backend code modified.
+
+            T6  Regression logins:
+                 admin@queuelive.com/admin123   -> 200 ✅
+                 doctor@queuelive.com/doctor123 -> 200 ✅
+                 demo@queuelive.com/demo123     -> 200 ✅
+
+            T1  GET /api/services/svc_demo_clinic/slots?date=2026-04-27 (TODAY in IST)
+                as demo customer -> 200.
+                - response.timezone == "Asia/Kolkata" ✅
+                - response.server_now_hhmm == "15:33" vs local IST "15:33"
+                  (diff 0 min, well within ±2 min tolerance). ✅
+                - response.server_now == "2026-04-27T15:33:49.044891+05:30"
+                  (ISO 8601 with offset). ✅
+                - For every slot with time < server_now_hhmm: past==True AND
+                  available==False — 27/27 past slots flagged correctly. ✅
+                - For every slot with time > server_now_hhmm: past==False — all 5
+                  future slots correct. ✅
+                Total slots today: 32 (27 past, 5 future).
+
+            T2  GET /slots?date=2026-05-04 (TODAY+7 in IST) -> 200, available=true,
+                32 slots, every slot.past == False. ✅
+
+            T3  POST /api/appointments (customer token)
+                body = {"service_id":"svc_demo_clinic",
+                        "scheduled_date":"2026-04-27", "scheduled_time":"00:01"}
+                -> 400 with detail EXACTLY
+                "This time slot has already passed. Please pick a future slot." ✅
+
+            T4  POST /api/appointments
+                body = {"service_id":"svc_demo_clinic",
+                        "scheduled_date":"2026-05-04", "scheduled_time":"10:00"}
+                -> 200, appointment_id=appt_b5c7162316, scheduled_date=2026-05-04,
+                scheduled_time="10:00". ✅
+                Cleaned up via direct Mongo delete
+                db.appointments.delete_one({"appointment_id": ...}).
+
+            T5  POST /api/appointments {"service_id":"svc_demo_clinic"}
+                (live queue — no scheduled_date/time) -> 200, appointment_id=
+                appt_aaddb8ffcc, status="waiting". Confirms live-queue booking is
+                NOT affected by the past-time check. ✅
+                Cleaned up via direct Mongo delete.
+
+          Implementation confirmed at:
+            - server.py:811-833  timezone helpers (DEFAULT_TZ, _service_tz,
+              _service_local_now, _is_past_slot) with Asia/Kolkata default and
+              ZoneInfo fallback on bad TZ.
+            - server.py:910-945  GET /slots adds `past` per slot, forces
+              `available` = (not blocked) AND (not at capacity) AND (not past),
+              and returns timezone, server_now (ISO with offset), server_now_hhmm.
+            - server.py:959-962  POST /appointments rejects past scheduled
+              bookings with HTTP 400 and the exact spec message; skipped when
+              scheduled_date / scheduled_time are absent (live-queue path).
+
 test_plan:
-  current_focus:
-    - "Subscription enforcement on slots endpoint"
+  current_focus: []
   stuck_tasks: []
   test_all: false
   test_priority: "high_first"
+
+  - agent: "main"
+    message: |
+      New backend changes (2026-04-27, time enforcement):
+      1) Timezone helpers added (DEFAULT_TZ="Asia/Kolkata", _service_tz,
+         _service_local_now, _is_past_slot).
+      2) GET /api/services/{id}/slots now returns each slot with `past: bool` and
+         `available` is forced to false when past. Response also includes
+         `timezone`, `server_now` (ISO with tz), and `server_now_hhmm`.
+      3) POST /api/appointments now rejects past scheduled_date+scheduled_time with
+         400 "This time slot has already passed. Please pick a future slot."
+         Live-queue bookings (no scheduled_date/time) unaffected.
+
+      Tests:
+        T1 GET /services/svc_demo_clinic/slots?date=<TODAY in IST>:
+           - response.timezone == "Asia/Kolkata"
+           - response.server_now_hhmm matches current IST HH:MM (within 2 min)
+           - Every slot with time < server_now_hhmm has past==true AND available==false
+           - Every slot with time > server_now_hhmm has past==false (unless blocked/full)
+        T2 GET slots?date=<7 days from now>: every slot.past == false
+        T3 POST /appointments with scheduled_date=<TODAY>, scheduled_time="00:01"
+           → 400 with detail starting "This time slot has already passed."
+        T4 POST /appointments with scheduled_date=<7 days out>, scheduled_time="10:00"
+           → 200 and appointment created
+        T5 POST /appointments live-queue (no scheduled_date/time) → 200
+        T6 Regression: admin/doctor/demo logins all 200
+      Clean up test bookings afterwards.
+
+  - agent: "testing"
 
   - task: "Subscription enforcement on slots endpoint"
     implemented: true

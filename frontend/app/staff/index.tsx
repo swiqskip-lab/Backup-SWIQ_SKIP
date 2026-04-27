@@ -770,18 +770,20 @@ export default function StaffDashboard() {
                   <View style={styles.slotGridLarge}>
                     {walkInSlots.map((s: any) => {
                       const active = walkInTime === s.time;
-                      const booked = !s.available;
+                      const past = !!s.past;
+                      const booked = !s.available && !past;
                       return (
                         <TouchableOpacity
                           key={s.time}
                           testID={`staff-walkin-slot-${s.time}`}
-                          disabled={booked}
+                          disabled={!s.available}
                           onPress={() => setWalkInTime(s.time)}
                           style={[
                             styles.slotLarge,
-                            !booked && !active && styles.slotLargeAvailable,
+                            !booked && !past && !active && styles.slotLargeAvailable,
                             active && styles.slotLargeActive,
                             booked && styles.slotLargeBooked,
+                            past && { backgroundColor: COLORS.surfaceMuted, borderColor: COLORS.border, opacity: 0.55 },
                           ]}
                           activeOpacity={0.7}
                         >
@@ -789,22 +791,25 @@ export default function StaffDashboard() {
                             <View style={[
                               styles.slotDot,
                               active ? { backgroundColor: '#fff' }
+                                : past ? { backgroundColor: COLORS.textMuted }
                                 : booked ? { backgroundColor: COLORS.statusDelayed }
                                 : { backgroundColor: COLORS.statusRunning },
                             ]} />
                             <Text style={[
                               styles.slotStatusTag,
                               active ? { color: '#fff' }
+                                : past ? { color: COLORS.textMuted }
                                 : booked ? { color: COLORS.statusDelayed }
                                 : { color: COLORS.statusRunning },
                             ]}>
-                              {active ? 'SELECTED' : booked ? 'BOOKED' : 'OPEN'}
+                              {active ? 'SELECTED' : past ? 'PAST' : booked ? 'BOOKED' : 'OPEN'}
                             </Text>
                           </View>
                           <Text style={[
                             styles.slotLargeTime,
                             active && { color: '#fff' },
                             booked && { color: COLORS.statusDelayed, textDecorationLine: 'line-through' },
+                            past && { color: COLORS.textMuted, textDecorationLine: 'line-through' },
                           ]}>
                             {to12h(s.time)}
                           </Text>
@@ -924,18 +929,20 @@ export default function StaffDashboard() {
                           <View style={styles.slotGridLarge}>
                             {rescheduleSlots.map((s: any) => {
                               const active = rescheduleTime === s.time;
-                              const booked = !s.available;
+                              const past = !!s.past;
+                              const booked = !s.available && !past;
                               return (
                                 <TouchableOpacity
                                   key={s.time}
                                   testID={`staff-resched-slot-${s.time}`}
-                                  disabled={booked}
+                                  disabled={!s.available}
                                   onPress={() => setRescheduleTime(s.time)}
                                   style={[
                                     styles.slotLarge,
-                                    !booked && !active && styles.slotLargeAvailable,
+                                    !booked && !past && !active && styles.slotLargeAvailable,
                                     active && styles.slotLargeActive,
                                     booked && styles.slotLargeBooked,
+                                    past && { backgroundColor: COLORS.surfaceMuted, borderColor: COLORS.border, opacity: 0.55 },
                                   ]}
                                   activeOpacity={0.7}
                                 >
@@ -943,22 +950,25 @@ export default function StaffDashboard() {
                                     <View style={[
                                       styles.slotDot,
                                       active ? { backgroundColor: '#fff' }
+                                        : past ? { backgroundColor: COLORS.textMuted }
                                         : booked ? { backgroundColor: COLORS.statusDelayed }
                                         : { backgroundColor: COLORS.statusRunning },
                                     ]} />
                                     <Text style={[
                                       styles.slotStatusTag,
                                       active ? { color: '#fff' }
+                                        : past ? { color: COLORS.textMuted }
                                         : booked ? { color: COLORS.statusDelayed }
                                         : { color: COLORS.statusRunning },
                                     ]}>
-                                      {active ? 'SELECTED' : booked ? 'BOOKED' : 'OPEN'}
+                                      {active ? 'SELECTED' : past ? 'PAST' : booked ? 'BOOKED' : 'OPEN'}
                                     </Text>
                                   </View>
                                   <Text style={[
                                     styles.slotLargeTime,
                                     active && { color: '#fff' },
                                     booked && { color: COLORS.statusDelayed, textDecorationLine: 'line-through' },
+                                    past && { color: COLORS.textMuted, textDecorationLine: 'line-through' },
                                   ]}>
                                     {to12h(s.time)}
                                   </Text>

@@ -64,6 +64,8 @@ export default function ServiceDetail() {
 
   const [slotsReason, setSlotsReason] = useState<string | null>(null);
   const [serviceLocked, setServiceLocked] = useState(false);
+  const [serverNowHHMM, setServerNowHHMM] = useState<string | null>(null);
+  const [serverTz, setServerTz] = useState<string | null>(null);
 
   const loadSlots = async (iso: string) => {
     setSelectedDate(iso);
@@ -75,6 +77,8 @@ export default function ServiceDetail() {
       setSlots(res.available ? res.slots : []);
       setSlotsReason(res.available ? null : (res.reason || null));
       setServiceLocked(!!res.locked);
+      setServerNowHHMM(res.server_now_hhmm || null);
+      setServerTz(res.timezone || null);
     } catch {
       setSlots([]);
     } finally {
@@ -292,6 +296,12 @@ export default function ServiceDetail() {
               })}
             </ScrollView>
 
+            {selectedDate && serverNowHHMM ? (
+              <Text testID="server-time-indicator" style={styles.serverNow}>
+                {`Server time · ${serverNowHHMM}${serverTz ? ` (${serverTz})` : ''} · Past slots are auto-locked.`}
+              </Text>
+            ) : null}
+
             {selectedDate && slots.length > 0 ? (() => {
               // Group slots by shift label (falls back to 'All slots' when no shift assigned)
               const grouped: Record<string, any[]> = {};
@@ -311,18 +321,20 @@ export default function ServiceDetail() {
                       <View style={styles.slotsGrid}>
                         {list.map((s: any) => {
                           const active = selectedSlot === s.time;
-                          const booked = !s.available;
+                          const past = !!s.past;
+                          const booked = !s.available && !past;
                           return (
                             <TouchableOpacity
                               key={s.time}
                               testID={`slot-${s.time}`}
-                              disabled={booked}
+                              disabled={!s.available}
                               onPress={() => setSelectedSlot(s.time)}
                               style={[
                                 styles.slotCell,
-                                !booked && !active && styles.slotCellAvailable,
+                                !booked && !past && !active && styles.slotCellAvailable,
                                 active && styles.slotCellActive,
                                 booked && styles.slotCellBooked,
+                                past && styles.slotCellPast,
                               ]}
                               activeOpacity={0.7}
                             >
@@ -330,22 +342,25 @@ export default function ServiceDetail() {
                                 <View style={[
                                   styles.slotDot,
                                   active ? { backgroundColor: '#fff' }
+                                    : past ? { backgroundColor: COLORS.textMuted }
                                     : booked ? { backgroundColor: COLORS.statusDelayed }
                                     : { backgroundColor: COLORS.statusRunning },
                                 ]} />
                                 <Text style={[
                                   styles.slotStatusTag,
                                   active ? { color: '#fff' }
+                                    : past ? { color: COLORS.textMuted }
                                     : booked ? { color: COLORS.statusDelayed }
                                     : { color: COLORS.statusRunning },
                                 ]}>
-                                  {active ? 'SELECTED' : booked ? 'BOOKED' : 'OPEN'}
+                                  {active ? 'SELECTED' : past ? 'PAST' : booked ? 'BOOKED' : 'OPEN'}
                                 </Text>
                               </View>
                               <Text style={[
                                 styles.slotTime,
                                 active && { color: '#fff' },
                                 booked && styles.slotTimeBooked,
+                                past && styles.slotTimePast,
                               ]}>
                                 {to12h(s.time)}
                               </Text>
@@ -628,6 +643,21 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.statusDelayedBg,
     borderColor: COLORS.statusDelayed + '44',
     opacity: 0.85,
+  },
+  slotCellPast: {
+    backgroundColor: COLORS.surfaceMuted,
+    borderColor: COLORS.border,
+    opacity: 0.55,
+  },
+  slotTimePast: { color: COLORS.textMuted, textDecorationLine: 'line-through', fontWeight: '600' },
+  serverNow: {
+    fontSize: 11,
+    color: COLORS.textMuted,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+    marginTop: SPACING.sm,
+    marginBottom: 4,
+    textAlign: 'center',
   },
   slotTopRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   slotDot: { width: 7, height: 7, borderRadius: 4 },

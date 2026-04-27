@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, EmailStr
 from typing import List, Optional, Dict, Set
 import uuid
 from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
 from jose import jwt, JWTError
 from passlib.context import CryptContext
 import asyncio
@@ -802,6 +803,36 @@ def _shifts_for_date(service: Dict, date: str) -> List[Dict]:
             continue
     return out
 
+# ============ TIME / TIMEZONE HELPERS ============
+# Server time (UTC) is the source of truth. Each service has a local timezone
+# (default Asia/Kolkata for India audience). Past slots are computed against
+# the service's local "now" so a 9:00 AM slot means 9:00 AM in the provider's
+# city — never the customer's device clock (which can be wrong / spoofed).
+DEFAULT_TZ = "Asia/Kolkata"
+
+def _service_tz(service: Dict) -> ZoneInfo:
+    name = (service.get("timezone") or DEFAULT_TZ).strip() or DEFAULT_TZ
+    try:
+        return ZoneInfo(name)
+    except Exception:
+        return ZoneInfo(DEFAULT_TZ)
+
+def _service_local_now(service: Dict) -> datetime:
+    return datetime.now(timezone.utc).astimezone(_service_tz(service))
+
+def _is_past_slot(service: Dict, date_iso: str, time_hhmm: str) -> bool:
+    """True iff the (date_iso, time_hhmm) slot is strictly in the past relative
+    to the service's local timezone clock. A slot is considered past once its
+    start minute has elapsed."""
+    try:
+        tz = _service_tz(service)
+        slot_dt = datetime.fromisoformat(f"{date_iso}T{time_hhmm}:00").replace(tzinfo=tz)
+        now_local = datetime.now(timezone.utc).astimezone(tz)
+        return slot_dt <= now_local
+    except Exception:
+        return False
+
+
 @api_router.get("/services/{service_id}/slots")
 async def get_slots(service_id: str, date: str):
     """Get available time slots for a given date (YYYY-MM-DD).
@@ -882,7 +913,12 @@ async def get_slots(service_id: str, date: str):
             "booked": counts.get(t, 0),
             "capacity": capacity,
             "blocked": t in blocked,
-            "available": (t not in blocked) and (counts.get(t, 0) < capacity),
+            "past": _is_past_slot(service, date, t),
+            "available": (
+                (t not in blocked)
+                and (counts.get(t, 0) < capacity)
+                and (not _is_past_slot(service, date, t))
+            ),
         }
         for t in slot_times
     ]
@@ -895,7 +931,18 @@ async def get_slots(service_id: str, date: str):
                 break
         else:
             s["shift"] = ""
-    return {"date": date, "available": True, "slots": slots, "capacity": capacity, "shifts": day_shifts}
+    tz_name = (service.get("timezone") or DEFAULT_TZ)
+    now_local = _service_local_now(service)
+    return {
+        "date": date,
+        "available": True,
+        "slots": slots,
+        "capacity": capacity,
+        "shifts": day_shifts,
+        "timezone": tz_name,
+        "server_now": now_local.isoformat(),
+        "server_now_hhmm": now_local.strftime("%H:%M"),
+    }
 
 @api_router.get("/services/{service_id}/queue")
 async def get_queue(service_id: str):
@@ -909,6 +956,10 @@ async def book(body: BookIn, user: User = Depends(get_current_user)):
         raise HTTPException(404, "Service not found")
     if service["status"] == "closed":
         raise HTTPException(400, "Service is closed")
+    # Reject scheduled bookings whose date+time has already passed (server-time check)
+    if body.scheduled_date and body.scheduled_time:
+        if _is_past_slot(service, body.scheduled_date, body.scheduled_time):
+            raise HTTPException(400, "This time slot has already passed. Please pick a future slot.")
     # Check if user already has active appointment for this service
     existing = await db.appointments.find_one({
         "service_id": body.service_id,

@@ -62,13 +62,19 @@ export default function ServiceDetail() {
     return arr;
   }, []);
 
+  const [slotsReason, setSlotsReason] = useState<string | null>(null);
+  const [serviceLocked, setServiceLocked] = useState(false);
+
   const loadSlots = async (iso: string) => {
     setSelectedDate(iso);
     setSelectedSlot(null);
     setSlotsLoading(true);
+    setSlotsReason(null);
     try {
       const res = await apiRequest(`/services/${id}/slots?date=${iso}`, { method: 'GET' }, token);
       setSlots(res.available ? res.slots : []);
+      setSlotsReason(res.available ? null : (res.reason || null));
+      setServiceLocked(!!res.locked);
     } catch {
       setSlots([]);
     } finally {
@@ -354,7 +360,14 @@ export default function ServiceDetail() {
             })() : null}
 
             {selectedDate && slots.length === 0 && !slotsLoading ? (
-              <Text style={styles.slotEmpty}>Provider is unavailable on this date.</Text>
+              serviceLocked ? (
+                <View style={styles.lockedBox} testID="service-locked-banner">
+                  <Ionicons name="lock-closed" size={18} color={COLORS.statusDelayed} />
+                  <Text style={styles.lockedText}>{slotsReason || 'Bookings are temporarily locked. The provider will reactivate shortly.'}</Text>
+                </View>
+              ) : (
+                <Text style={styles.slotEmpty}>{slotsReason || 'Provider is unavailable on this date.'}</Text>
+              )
             ) : null}
             {slotsLoading ? <ActivityIndicator color={COLORS.primary} style={{ marginTop: SPACING.md }} /> : null}
           </View>
@@ -622,6 +635,14 @@ const styles = StyleSheet.create({
   slotTime: { fontSize: 15, color: COLORS.primary, fontWeight: '800', letterSpacing: -0.2 },
   slotTimeBooked: { color: COLORS.statusDelayed, textDecorationLine: 'line-through', fontWeight: '700' },
   slotEmpty: { color: COLORS.textMuted, fontSize: 13, marginTop: SPACING.md, textAlign: 'center' },
+  lockedBox: {
+    flexDirection: 'row', alignItems: 'flex-start', gap: 10,
+    padding: SPACING.md, marginTop: SPACING.md,
+    backgroundColor: COLORS.statusDelayed + '14',
+    borderRadius: RADIUS.input,
+    borderWidth: 1, borderColor: COLORS.statusDelayed + '33',
+  },
+  lockedText: { flex: 1, color: COLORS.statusDelayed, fontSize: 13, fontWeight: '600', lineHeight: 18 },
   barcode: { display: 'none', width: 0, height: 0 },
   actionRow: { flexDirection: 'row', gap: 8, marginTop: SPACING.sm, flexWrap: 'wrap' },
   actionPill: {

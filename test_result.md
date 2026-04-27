@@ -1009,10 +1009,111 @@ metadata:
 
 test_plan:
   current_focus:
-    - "Firebase Auth + Firestore signup/login flow (frontend)"
+    - "Subscription enforcement on slots endpoint"
   stuck_tasks: []
   test_all: false
   test_priority: "high_first"
+
+  - task: "Subscription enforcement on slots endpoint"
+    implemented: true
+    working: false
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: false
+        agent: "testing"
+        comment: |
+          Verified end-to-end via /app/backend_test.py against the public preview URL
+          (2026-04-27). 30/32 assertions PASS. Two assertions FAIL — both for the same
+          root cause (legacy bank_details field still persisted in the DB document).
+
+          === FAILS ===
+            T1.b GET /api/admin/subscription/config — response STILL contains a
+                 `bank_details` key.
+                 Returned keys: ['enabled', 'plans', 'free_trial_days',
+                                 'bank_details', 'payment_mode', 'razorpay_key_id']
+            T1.c PUT /api/admin/subscription/config {"enabled": false} — response
+                 echo also still contains `bank_details`.
+
+          ROOT CAUSE (server.py lines 1863-1871): `get_sub_config()` reads the
+          singleton document from `db.subscription_config` and returns it AS-IS
+          (only popping `_id`). The Pydantic `SubscriptionConfig` model was updated
+          to drop `bank_details`, but the Mongo document persisted from earlier
+          test runs still has `bank_details: {...}` stored in it, and that key
+          continues to be returned to clients. Both `admin_sub_config_get` (line
+          2092) and `admin_sub_config_update` (line 2096) call `get_sub_config()`
+          unfiltered, so the stale field is leaked through both GET and PUT.
+
+          Note: `/api/subscription/mine` (line 2010-2017) is fine because it
+          constructs the response object explicitly and does not include
+          `bank_details`. Hence T1.f (mine NO bank_details) PASSED.
+
+          FIX OPTIONS for main agent:
+            (a) In `get_sub_config()` add `doc.pop("bank_details", None)` after the
+                `_id` pop so legacy data is stripped on every read, OR
+            (b) Run a one-shot migration:
+                  await db.subscription_config.update_one(
+                    {"_id": "singleton"},
+                    {"$unset": {"bank_details": ""}}
+                  )
+                at startup or via a script.
+
+          === PASSES (30/32) ===
+            T0  admin + doctor login, target_date computed (7d future).
+            T1.a GET /admin/subscription/config returns 200.
+            T1.d PUT full body without bank_details accepted (200) — confirms the
+                 Pydantic model no longer requires it.
+            T1.e PUT enabled:false returns 200.
+            T1.f GET /api/subscription/mine (doctor) does NOT contain bank_details.
+                 Keys = [applicable, enabled, subscription, plans, free_trial_days,
+                         payment_mode]. ✅
+            T2  Subscription mode OFF — GET /services/svc_demo_clinic/slots?date=
+                <7d-future> → 200, available=true, slots non-empty (32 slots), no
+                `locked` field. ✅
+            T3  Toggled subscription ON; force-expired the doctor's subscription
+                via direct Mongo write (status=expired, expires_at=yesterday) and
+                set svc_demo_clinic.status=closed. GET /api/services/svc_demo_clinic
+                confirmed status==closed. ✅
+            T4  GET /services/svc_demo_clinic/slots?date=<7d-future> → 200 with
+                {available:false, locked:true, slots:[], shifts:[],
+                 reason:"Service is currently locked. Bookings will resume once the
+                         provider reactivates their subscription."}. EXACT match
+                with the spec'd lock payload. ✅
+            T5  POST /api/subscription/subscribe {plan:"monthly"} as doctor → 200
+                (mock payment, expires_at +30d). GET /api/services/svc_demo_clinic
+                now reports status==running. GET /slots?date=<7d-future> → 200,
+                available=true, slots non-empty, no `locked` field. ✅
+            T6  Cleanup PUT enabled:false → 200. svc_demo_clinic.status remains
+                "running". Regression logins admin/doctor/demo all 200. ✅
+
+          No backend code was modified by the testing agent.
+
+  - agent: "main"
+    message: |
+      Two new backend changes need testing (2026-04-27):
+      1) Removed bank_details from SubscriptionConfig + SubscriptionConfigIn + the
+         /api/subscription/mine response shape. PUT /admin/subscription/config no
+         longer accepts bank_details.
+      2) GET /api/services/{service_id}/slots now enforces subscription:
+           - calls enforce_client_access(service_id) before reading the service
+           - if service.status == "closed" returns
+               {available: false, locked: true,
+                reason: "Service is currently locked. Bookings will resume once the
+                         provider reactivates their subscription.",
+                slots: [], shifts: []}
+      Please run the following:
+        T1 Subscription mode OFF: GET /services/svc_demo_clinic/slots?date=<7-days-out>
+           → 200 with available=true, slots non-empty.
+        T2 Subscription mode ON + force doctor's sub to expired in db.subscriptions:
+           GET /services/svc_demo_clinic/slots?date=<7-days-out>
+           → 200 with available=false, locked=true, slots=[].
+        T3 As doctor POST /subscription/subscribe {plan:"monthly"}.
+           GET slots again → 200 available=true again, no `locked` field.
+        T4 Cleanup. Verify legacy login admin/doctor/demo still 200.
+        T5 PUT /admin/subscription/config without bank_details key → 200; response
+           shape no longer contains bank_details.
 
   - agent: "testing"
     message: |

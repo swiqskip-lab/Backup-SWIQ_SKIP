@@ -17,7 +17,6 @@ type Config = {
   payment_mode: string;
   razorpay_key_id?: string;
   plans: { monthly: Plan; quarterly: Plan; yearly: Plan };
-  bank_details: { account_holder: string; account_number: string; ifsc: string; bank_name: string; upi_id: string };
 };
 
 export default function AdminSubscription() {
@@ -52,8 +51,6 @@ export default function AdminSubscription() {
   const patch = (k: keyof Config, v: any) => setCfg((prev) => prev ? ({ ...prev, [k]: v }) : prev);
   const patchPlan = (k: 'monthly' | 'quarterly' | 'yearly', p: Partial<Plan>) =>
     setCfg((prev) => prev ? ({ ...prev, plans: { ...prev.plans, [k]: { ...prev.plans[k], ...p } } }) : prev);
-  const patchBank = (k: string, v: string) =>
-    setCfg((prev) => prev ? ({ ...prev, bank_details: { ...prev.bank_details, [k]: v } }) : prev);
 
   const save = async () => {
     if (!cfg) return;
@@ -65,7 +62,6 @@ export default function AdminSubscription() {
           enabled: cfg.enabled,
           free_trial_days: Number(cfg.free_trial_days) || 0,
           plans: cfg.plans,
-          bank_details: cfg.bank_details,
           payment_mode: cfg.payment_mode,
           razorpay_key_id: cfg.razorpay_key_id || '',
         }),

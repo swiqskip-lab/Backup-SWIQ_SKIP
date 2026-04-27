@@ -806,9 +806,21 @@ def _shifts_for_date(service: Dict, date: str) -> List[Dict]:
 async def get_slots(service_id: str, date: str):
     """Get available time slots for a given date (YYYY-MM-DD).
     Supports up to 4 shifts per day (morning / afternoon / evening / night)."""
+    # Enforce subscription — if owner's sub/trial is expired, ensure service is closed
+    await enforce_client_access(service_id)
     service = await db.services.find_one({"service_id": service_id}, {"_id": 0})
     if not service:
         raise HTTPException(404, "Service not found")
+    # Lock all slots when service is closed (subscription expired or owner paused it)
+    if service.get("status") == "closed":
+        return {
+            "date": date,
+            "available": False,
+            "reason": "Service is currently locked. Bookings will resume once the provider reactivates their subscription.",
+            "slots": [],
+            "shifts": [],
+            "locked": True,
+        }
     unavailable = service.get("unavailable_dates", [])
     if date in unavailable:
         return {"date": date, "available": False, "reason": "Marked unavailable", "slots": [], "shifts": []}
@@ -1825,7 +1837,6 @@ class SubscriptionConfig(BaseModel):
         "yearly": PlanConfig(price=4999, discount_pct=20, enabled=True),
     })
     free_trial_days: int = 14
-    bank_details: BankDetails = Field(default_factory=BankDetails)
     payment_mode: str = "mock"  # mock | razorpay
     razorpay_key_id: str = ""
 
@@ -1833,7 +1844,6 @@ class SubscriptionConfigIn(BaseModel):
     enabled: Optional[bool] = None
     plans: Optional[Dict[str, PlanConfig]] = None
     free_trial_days: Optional[int] = None
-    bank_details: Optional[BankDetails] = None
     payment_mode: Optional[str] = None
     razorpay_key_id: Optional[str] = None
 
@@ -2003,7 +2013,6 @@ async def my_subscription(user: User = Depends(get_current_user)):
         "subscription": {**sub, "status": status, "days_left": days_left},
         "plans": cfg.get("plans", {}),
         "free_trial_days": cfg.get("free_trial_days", 14),
-        "bank_details": cfg.get("bank_details", {}),
         "payment_mode": cfg.get("payment_mode", "mock"),
     }
 

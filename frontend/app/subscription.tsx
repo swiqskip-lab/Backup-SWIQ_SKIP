@@ -90,7 +90,6 @@ export default function ClientSubscription() {
 
   const sub = data.subscription;
   const plans = data.plans;
-  const bank = data.bank_details || {};
   const p = plans[selectedPlan];
   const finalPrice = p ? Math.round(p.price * (1 - (p.discount_pct || 0) / 100)) : 0;
   const statusColor =
@@ -174,21 +173,6 @@ export default function ClientSubscription() {
             </TouchableOpacity>
           </View>
           {promoMsg ? <Text style={[styles.hint, promoMsg.startsWith('✓') && { color: '#1F6B3A' }, promoMsg.startsWith('✗') && { color: COLORS.statusDelayed }]}>{promoMsg}</Text> : null}
-
-          {/* Bank details */}
-          {bank.account_holder || bank.upi_id ? (
-            <>
-              <Text style={styles.section}>PAYMENT BENEFICIARY</Text>
-              <View style={styles.bankCard}>
-                {bank.account_holder ? <Text style={styles.bankLine}><Text style={styles.bankKey}>Account holder · </Text>{bank.account_holder}</Text> : null}
-                {bank.bank_name ? <Text style={styles.bankLine}><Text style={styles.bankKey}>Bank · </Text>{bank.bank_name}</Text> : null}
-                {bank.account_number ? <Text style={styles.bankLine}><Text style={styles.bankKey}>A/C · </Text>••{String(bank.account_number).slice(-4)}</Text> : null}
-                {bank.ifsc ? <Text style={styles.bankLine}><Text style={styles.bankKey}>IFSC · </Text>{bank.ifsc}</Text> : null}
-                {bank.upi_id ? <Text style={styles.bankLine}><Text style={styles.bankKey}>UPI · </Text>{bank.upi_id}</Text> : null}
-                <Text style={[styles.hint, { marginTop: 6 }]}>Your payment goes directly to the platform admin. Service extends automatically on success.</Text>
-              </View>
-            </>
-          ) : null}
 
           <View style={styles.summary}>
             <Text style={styles.summaryLabel}>Total to pay</Text>

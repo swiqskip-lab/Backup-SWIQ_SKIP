@@ -306,12 +306,6 @@ export default function ServiceDetail() {
               })}
             </ScrollView>
 
-            {selectedDate && serverNowHHMM ? (
-              <Text testID="server-time-indicator" style={styles.serverNow}>
-                {`Server time · ${serverNowHHMM}${serverTz ? ` (${serverTz})` : ''} · Past slots are auto-locked.`}
-              </Text>
-            ) : null}
-
             {selectedDate && slots.length > 0 ? (() => {
               // Group slots by shift label (falls back to 'All slots' when no shift assigned)
               const grouped: Record<string, any[]> = {};

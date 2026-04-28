@@ -714,8 +714,9 @@ async def create_service(body: ServiceCreate, user: User = Depends(require_admin
 
 @api_router.post("/services/{service_id}/status", response_model=Service)
 async def update_status(service_id: str, body: StatusUpdateIn, user: User = Depends(require_owner_only)):
-    if body.status not in ("running", "paused", "closed"):
-        raise HTTPException(400, "Invalid status")
+    # Manual statuses only — `closed` is reserved for the system (subscription expiry).
+    if body.status not in ("running", "paused", "offline"):
+        raise HTTPException(400, "Invalid status. Use running | paused | offline.")
     res = await db.services.find_one_and_update(
         {"service_id": service_id},
         {"$set": {"status": body.status}},
@@ -980,7 +981,14 @@ async def book(body: BookIn, user: User = Depends(get_current_user)):
     if not service:
         raise HTTPException(404, "Service not found")
     if service["status"] == "closed":
-        raise HTTPException(400, "Service is closed")
+        # Reserved for system-set lock (subscription expired).
+        raise HTTPException(400, "Service is currently locked. Bookings will resume once the provider reactivates their subscription.")
+    if service["status"] == "paused":
+        # Queue temporarily paused — only future scheduled bookings allowed.
+        if not (body.scheduled_date and body.scheduled_time):
+            raise HTTPException(400, "Provider has paused the live queue. Please book a future time slot instead.")
+    # Note: status == "offline" still allows both scheduled and live-queue bookings —
+    # the provider will fulfil them when they come back online.
     # Block all bookings (scheduled + live-queue) until provider publishes availability
     if not _has_any_availability(service):
         raise HTTPException(400, "Provider has not published availability yet. Please check back later.")

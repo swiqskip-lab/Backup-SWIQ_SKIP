@@ -1,209 +1,200 @@
-"""Backend tests — No-published-availability hides dates/slots and blocks booking."""
+"""
+Backend tests for new "manual offline vs system-locked closed" status semantics.
+Reference: review request dated 2026-04-28.
+"""
+
+import os
 import sys
-from datetime import datetime, timedelta, timezone as dt_tz
+import asyncio
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
 import requests
+from dotenv import load_dotenv
+from motor.motor_asyncio import AsyncIOMotorClient
 
-FRONTEND_ENV = "/app/frontend/.env"
-BASE = None
-try:
-    with open(FRONTEND_ENV) as f:
-        for line in f:
-            if line.startswith("EXPO_PUBLIC_BACKEND_URL="):
-                BASE = line.split("=", 1)[1].strip().strip('"').rstrip("/")
-                break
-except Exception:
-    pass
-if not BASE:
-    print("Could not read EXPO_PUBLIC_BACKEND_URL from frontend/.env", file=sys.stderr)
-    sys.exit(1)
-
-API = f"{BASE}/api"
-print(f"Testing against: {API}")
-
-DOCTOR = {"email": "doctor@queuelive.com", "password": "doctor123"}
-CUSTOMER = {"email": "demo@queuelive.com", "password": "demo123"}
-ADMIN = {"email": "admin@queuelive.com", "password": "admin123"}
+# Public preview backend URL (frontend/.env: EXPO_PUBLIC_BACKEND_URL)
+BASE = "https://wait-status-live.preview.emergentagent.com"
+API = BASE + "/api"
 SERVICE_ID = "svc_demo_clinic"
+
+# Mongo connection (backend/.env)
+load_dotenv("/app/backend/.env")
+MONGO_URL = os.environ["MONGO_URL"]
+DB_NAME = os.environ["DB_NAME"]
+
+DOCTOR_EMAIL = "doctor@queuelive.com"
+DOCTOR_PW = "doctor123"
+DEMO_EMAIL = "demo@queuelive.com"
+DEMO_PW = "demo123"
+ADMIN_EMAIL = "admin@queuelive.com"
+ADMIN_PW = "admin123"
 
 results = []
 
-
 def log(name, ok, detail=""):
-    mark = "PASS" if ok else "FAIL"
-    msg = f"[{mark}] {name}" + (f" — {detail}" if detail else "")
-    print(msg)
+    status = "PASS" if ok else "FAIL"
+    print(f"[{status}] {name}: {detail}")
     results.append((name, ok, detail))
 
-
-def login(creds):
-    r = requests.post(f"{API}/auth/login", json=creds, timeout=30)
-    r.raise_for_status()
+def login(email, pw):
+    r = requests.post(API + "/auth/login", json={"email": email, "password": pw}, timeout=30)
+    if r.status_code != 200:
+        raise RuntimeError(f"Login failed for {email}: {r.status_code} {r.text}")
     return r.json()["access_token"]
 
+def hdrs(tok):
+    return {"Authorization": "Bearer " + tok}
 
-def auth(tok):
-    return {"Authorization": f"Bearer {tok}"}
+def set_status(doctor_tok, status):
+    return requests.post(API + f"/services/{SERVICE_ID}/status",
+                         json={"status": status},
+                         headers=hdrs(doctor_tok),
+                         timeout=30)
 
+def book(customer_tok, scheduled_date=None, scheduled_time=None):
+    body = {"service_id": SERVICE_ID}
+    if scheduled_date and scheduled_time:
+        body["scheduled_date"] = scheduled_date
+        body["scheduled_time"] = scheduled_time
+    return requests.post(API + "/appointments",
+                         json=body,
+                         headers=hdrs(customer_tok),
+                         timeout=30)
 
-def future_ist_date(days_out=7):
-    ist = dt_tz(timedelta(hours=5, minutes=30))
-    return (datetime.now(ist) + timedelta(days=days_out)).strftime("%Y-%m-%d")
+async def mongo_delete_appointment(appt_id):
+    cli = AsyncIOMotorClient(MONGO_URL)
+    db = cli[DB_NAME]
+    await db.appointments.delete_one({"appointment_id": appt_id})
+    cli.close()
 
+async def mongo_set_service_status(status):
+    cli = AsyncIOMotorClient(MONGO_URL)
+    db = cli[DB_NAME]
+    await db.services.update_one({"service_id": SERVICE_ID}, {"$set": {"status": status}})
+    cli.close()
 
-# ---------- T0 — setup ----------
-doctor_tok = login(DOCTOR)
-customer_tok = login(CUSTOMER)
-admin_tok = login(ADMIN)
-log("T0 logins (admin/doctor/customer)", True)
+def main():
+    target_date = (datetime.now(ZoneInfo("Asia/Kolkata")) + timedelta(days=7)).date().isoformat()
+    print(f"target_date (TODAY+7 IST) = {target_date}")
 
-target_date = future_ist_date(7)
-print(f"Using target date (TODAY+7 IST): {target_date}")
+    # Logins
+    doc_tok = login(DOCTOR_EMAIL, DOCTOR_PW)
+    cust_tok = login(DEMO_EMAIL, DEMO_PW)
 
-# Capture ORIGINAL shifts and overrides BEFORE T3
-r = requests.get(f"{API}/services/{SERVICE_ID}", headers=auth(customer_tok), timeout=30)
-assert r.status_code == 200, r.text
-orig_service = r.json()
-orig_shifts = orig_service.get("shifts") or []
-orig_overrides = orig_service.get("date_shift_overrides") or {}
-print(f"Captured original shifts ({len(orig_shifts)}): {orig_shifts}")
-print(f"Captured original overrides: {list(orig_overrides.keys()) if orig_overrides else 'none'}")
-
-# ---------- T1 ----------
-try:
-    r = requests.get(f"{API}/services/{SERVICE_ID}", headers=auth(customer_tok), timeout=30)
-    j = r.json()
-    ok = r.status_code == 200 and j.get("has_published_availability") is True
-    log("T1 GET /services/svc_demo_clinic → has_published_availability True", ok,
-        f"status={r.status_code}, hpa={j.get('has_published_availability')!r}")
-except Exception as e:
-    log("T1", False, str(e))
-
-# ---------- T2 ----------
-try:
-    r = requests.get(f"{API}/services/{SERVICE_ID}/slots?date={target_date}",
-                     headers=auth(customer_tok), timeout=30)
-    j = r.json()
-    ok = r.status_code == 200 and j.get("available") is True and len(j.get("slots", [])) > 0
-    log(f"T2 GET /slots?date={target_date} → available=True, slots non-empty", ok,
-        f"status={r.status_code}, available={j.get('available')}, slots={len(j.get('slots', []))}")
-except Exception as e:
-    log("T2", False, str(e))
-
-# ---------- T3 ----------
-try:
-    r = requests.post(f"{API}/services/{SERVICE_ID}/availability",
-                      json={"shifts": [], "date_shift_overrides": {}},
-                      headers=auth(doctor_tok), timeout=30)
-    log("T3 POST /availability with empty shifts", r.status_code == 200,
-        f"status={r.status_code}")
-except Exception as e:
-    log("T3", False, str(e))
-
-# ---------- T4 ----------
-try:
-    r = requests.get(f"{API}/services", headers=auth(customer_tok), timeout=30)
-    services = r.json()
-    svc = next((s for s in services if s.get("service_id") == SERVICE_ID), None)
-    ok = (r.status_code == 200 and svc is not None
-          and svc.get("has_published_availability") is False)
-    log("T4 GET /services list → svc has_published_availability == False", ok,
-        f"status={r.status_code}, found={svc is not None}, hpa={svc.get('has_published_availability') if svc else None}")
-except Exception as e:
-    log("T4", False, str(e))
-
-# ---------- T5 ----------
-try:
-    r = requests.get(f"{API}/services/{SERVICE_ID}", headers=auth(customer_tok), timeout=30)
-    j = r.json()
-    ok = r.status_code == 200 and j.get("has_published_availability") is False
-    log("T5 GET /services/svc_demo_clinic → has_published_availability == False", ok,
-        f"status={r.status_code}, hpa={j.get('has_published_availability')!r}")
-except Exception as e:
-    log("T5", False, str(e))
-
-# ---------- T6 ----------
-try:
-    r = requests.get(f"{API}/services/{SERVICE_ID}/slots?date={target_date}",
-                     headers=auth(customer_tok), timeout=30)
-    j = r.json()
-    ok = (r.status_code == 200 and j.get("available") is False
-          and j.get("reason") == "No shifts configured for this date"
-          and j.get("slots") == [])
-    log("T6 GET /slots → available=False, reason match, slots==[]", ok,
-        f"status={r.status_code}, available={j.get('available')}, reason={j.get('reason')!r}, slots_len={len(j.get('slots', []))}")
-except Exception as e:
-    log("T6", False, str(e))
-
-# ---------- T7 ----------
-try:
-    r = requests.post(f"{API}/appointments",
-                      json={"service_id": SERVICE_ID, "scheduled_date": target_date, "scheduled_time": "10:00"},
-                      headers=auth(customer_tok), timeout=30)
+    # ---------- T1: validation - manual statuses ----------
+    print("\n=== T1: validation ===")
+    r = set_status(doc_tok, "closed")
+    detail = ""
     try:
         detail = r.json().get("detail", "")
     except Exception:
-        detail = r.text
-    ok = r.status_code == 400 and str(detail).startswith("Provider has not published availability yet.")
-    log("T7 POST /appointments (scheduled) → 400 with 'Provider has not published availability yet.'", ok,
-        f"status={r.status_code}, detail={detail!r}")
-except Exception as e:
-    log("T7", False, str(e))
+        pass
+    ok = r.status_code == 400 and detail.startswith("Invalid status")
+    log("T1.closed-rejected-400", ok, f"{r.status_code} detail='{detail}'")
 
-# ---------- T8 ----------
-try:
-    r = requests.post(f"{API}/appointments",
-                      json={"service_id": SERVICE_ID},
-                      headers=auth(customer_tok), timeout=30)
+    for s in ["offline", "paused", "running"]:
+        r = set_status(doc_tok, s)
+        body = r.json() if r.status_code == 200 else {}
+        ok = r.status_code == 200 and body.get("status") == s
+        log(f"T1.{s}-200", ok, f"{r.status_code} status={body.get('status') if r.status_code==200 else r.text[:120]}")
+
+    # ---------- T2: offline allows everything ----------
+    print("\n=== T2: offline ===")
+    r = set_status(doc_tok, "offline")
+    log("T2.set-offline", r.status_code == 200, f"{r.status_code}")
+
+    r = requests.get(API + f"/services/{SERVICE_ID}/slots",
+                     params={"date": target_date},
+                     headers=hdrs(cust_tok), timeout=30)
+    j = r.json() if r.status_code == 200 else {}
+    locked = j.get("locked")
+    slots = j.get("slots", [])
+    ok = (r.status_code == 200) and (not locked) and (len(slots) > 0)
+    log("T2.slots-not-locked-non-empty", ok, f"status={r.status_code} locked={locked} slots={len(slots)}")
+
+    # Scheduled booking
+    r = book(cust_tok, target_date, "10:00")
+    ok = r.status_code == 200
+    appt_id_sched = None
+    if ok:
+        appt_id_sched = r.json().get("appointment_id")
+    log("T2.scheduled-booking-200", ok, f"{r.status_code} appt={appt_id_sched} {r.text[:200] if not ok else ''}")
+    if appt_id_sched:
+        asyncio.run(mongo_delete_appointment(appt_id_sched))
+
+    # Live-queue booking
+    r = book(cust_tok)
+    ok = r.status_code == 200
+    appt_id_live = None
+    if ok:
+        appt_id_live = r.json().get("appointment_id")
+    log("T2.live-queue-booking-200", ok, f"{r.status_code} appt={appt_id_live} {r.text[:200] if not ok else ''}")
+    if appt_id_live:
+        asyncio.run(mongo_delete_appointment(appt_id_live))
+
+    # ---------- T3: paused blocks live-queue, allows scheduled ----------
+    print("\n=== T3: paused ===")
+    r = set_status(doc_tok, "paused")
+    log("T3.set-paused", r.status_code == 200, f"{r.status_code}")
+
+    r = book(cust_tok)  # live queue
+    detail = ""
     try:
         detail = r.json().get("detail", "")
     except Exception:
-        detail = r.text
-    ok = r.status_code == 400 and str(detail).startswith("Provider has not published availability yet.")
-    log("T8 POST /appointments (live-queue) → 400 with 'Provider has not published availability yet.'", ok,
-        f"status={r.status_code}, detail={detail!r}")
-except Exception as e:
-    log("T8", False, str(e))
+        pass
+    ok = r.status_code == 400 and detail.startswith("Provider has paused the live queue.")
+    log("T3.live-queue-blocked-400", ok, f"{r.status_code} detail='{detail}'")
 
-# ---------- T9 — restore ----------
-try:
-    restore_body = {"shifts": orig_shifts, "date_shift_overrides": orig_overrides}
-    r = requests.post(f"{API}/services/{SERVICE_ID}/availability",
-                      json=restore_body, headers=auth(doctor_tok), timeout=30)
-    if r.status_code != 200:
-        log("T9 restore POST /availability", False, f"status={r.status_code}, body={r.text[:200]}")
-    else:
-        r = requests.get(f"{API}/services/{SERVICE_ID}", headers=auth(customer_tok), timeout=30)
-        j = r.json()
-        hpa_ok = r.status_code == 200 and j.get("has_published_availability") is True
-        log("T9a GET /services/svc_demo_clinic → has_published_availability == True (restored)", hpa_ok,
-            f"status={r.status_code}, hpa={j.get('has_published_availability')!r}")
-        r = requests.get(f"{API}/services/{SERVICE_ID}/slots?date={target_date}",
-                         headers=auth(customer_tok), timeout=30)
-        j = r.json()
-        slots_ok = r.status_code == 200 and j.get("available") is True and len(j.get("slots", [])) > 0
-        log("T9b GET /slots after restore → available=True, slots non-empty", slots_ok,
-            f"status={r.status_code}, available={j.get('available')}, slots={len(j.get('slots', []))}")
-except Exception as e:
-    log("T9 restore", False, str(e))
+    r = book(cust_tok, target_date, "10:00")
+    ok = r.status_code == 200
+    appt_id_sched2 = None
+    if ok:
+        appt_id_sched2 = r.json().get("appointment_id")
+    log("T3.scheduled-booking-200", ok, f"{r.status_code} appt={appt_id_sched2} {r.text[:200] if not ok else ''}")
+    if appt_id_sched2:
+        asyncio.run(mongo_delete_appointment(appt_id_sched2))
 
-# ---------- T10 ----------
-try:
-    rA = requests.post(f"{API}/auth/login", json=ADMIN, timeout=30)
-    rD = requests.post(f"{API}/auth/login", json=DOCTOR, timeout=30)
-    rC = requests.post(f"{API}/auth/login", json=CUSTOMER, timeout=30)
-    ok = rA.status_code == 200 and rD.status_code == 200 and rC.status_code == 200
-    log("T10 Regression logins admin/doctor/demo", ok,
-        f"admin={rA.status_code}, doctor={rD.status_code}, customer={rC.status_code}")
-except Exception as e:
-    log("T10", False, str(e))
+    # ---------- T4: restore running ----------
+    print("\n=== T4: restore running ===")
+    r = set_status(doc_tok, "running")
+    log("T4.set-running", r.status_code == 200, f"{r.status_code}")
 
+    # ---------- T5: system-locked closed ----------
+    print("\n=== T5: system-locked closed (direct mongo) ===")
+    asyncio.run(mongo_set_service_status("closed"))
+    r = book(cust_tok, target_date, "10:00")
+    detail = ""
+    try:
+        detail = r.json().get("detail", "")
+    except Exception:
+        pass
+    expected_prefix = "Service is currently locked. Bookings will resume once the provider reactivates their subscription."
+    ok = r.status_code == 400 and detail.startswith(expected_prefix)
+    log("T5.closed-blocks-bookings-400", ok, f"{r.status_code} detail='{detail}'")
+    # Restore
+    asyncio.run(mongo_set_service_status("running"))
 
-print("\n" + "=" * 60)
-passed = sum(1 for _, ok, _ in results if ok)
-total = len(results)
-print(f"RESULTS: {passed}/{total} passed")
-for name, ok, _d in results:
-    mark = "PASS" if ok else "FAIL"
-    print(f"  [{mark}] {name}")
+    # Sanity: confirm restored to running
+    sresp = requests.get(API + f"/services/{SERVICE_ID}", timeout=30)
+    s_json = sresp.json() if sresp.status_code == 200 else {}
+    log("T5.restored-running", s_json.get("status") == "running", f"status={s_json.get('status')}")
 
-sys.exit(0 if passed == total else 1)
+    # ---------- T6: regression logins ----------
+    print("\n=== T6: regression logins ===")
+    for em, pw in [(ADMIN_EMAIL, ADMIN_PW), (DOCTOR_EMAIL, DOCTOR_PW), (DEMO_EMAIL, DEMO_PW)]:
+        r = requests.post(API + "/auth/login", json={"email": em, "password": pw}, timeout=30)
+        log(f"T6.login-{em}", r.status_code == 200, f"{r.status_code}")
+
+    # ---------- summary ----------
+    total = len(results)
+    passed = sum(1 for _, ok, _ in results if ok)
+    print(f"\n========= {passed}/{total} PASS =========")
+    for name, ok, detail in results:
+        if not ok:
+            print(f"   FAIL {name}: {detail}")
+    return 0 if passed == total else 1
+
+if __name__ == "__main__":
+    sys.exit(main())

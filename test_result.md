@@ -1074,6 +1074,82 @@ metadata:
               bookings with HTTP 400 and the exact spec message; skipped when
               scheduled_date / scheduled_time are absent (live-queue path).
 
+  - task: "Status semantics: offline (manual) vs closed (subscription-locked)"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: |
+          Verified end-to-end via /app/backend_test.py against the public preview URL
+          (2026-04-28). 17/17 assertions PASS. No backend code modified.
+
+          target_date = TODAY+7 in Asia/Kolkata = 2026-05-05.
+
+            T1 (manual-status validation on POST /api/services/svc_demo_clinic/status):
+              T1.closed   -> 400, detail == "Invalid status. Use running | paused | offline." ✅
+              T1.offline  -> 200, response.status == "offline" ✅
+              T1.paused   -> 200, response.status == "paused"  ✅
+              T1.running  -> 200, response.status == "running" ✅
+
+            T2 (offline allows everything):
+              doctor sets offline -> 200 ✅
+              customer GET /services/svc_demo_clinic/slots?date=2026-05-05 ->
+                200, response.locked is None (falsy/missing), slots length == 32. ✅
+              customer POST /appointments {service_id, scheduled_date:2026-05-05,
+                scheduled_time:"10:00"} -> 200, appointment_id=appt_77f7a8cc1a.
+                Cleaned up via db.appointments.delete_one(...). ✅
+              customer POST /appointments {service_id} (live queue, no schedule) ->
+                200, appointment_id=appt_df588996dc. Cleaned up. ✅
+
+            T3 (paused blocks live-queue but allows scheduled):
+              doctor sets paused -> 200 ✅
+              customer POST /appointments {service_id} (live queue) -> 400 with
+                detail "Provider has paused the live queue. Please book a future
+                time slot instead." (starts with required prefix). ✅
+              customer POST /appointments {service_id, scheduled_date:2026-05-05,
+                scheduled_time:"10:00"} -> 200, appointment_id=appt_3c0fafe10b.
+                Cleaned up. ✅
+
+            T4 (restore):
+              doctor POST .../status {"status":"running"} -> 200 ✅
+
+            T5 (system-locked "closed" still produces subscription banner):
+              Directly via Mongo (motor + /app/backend/.env, DB=test_database):
+                db.services.update_one({"service_id":"svc_demo_clinic"},
+                                       {"$set":{"status":"closed"}}).
+              customer POST /appointments {service_id, scheduled_date:2026-05-05,
+                scheduled_time:"10:00"} -> 400 with detail
+                "Service is currently locked. Bookings will resume once the
+                 provider reactivates their subscription." ✅
+              Restored: db.services.update_one(... status:"running"). Verified
+                GET /services/svc_demo_clinic returned status="running". ✅
+
+            T6 (regression):
+              POST /api/auth/login admin@queuelive.com/admin123     -> 200 ✅
+              POST /api/auth/login doctor@queuelive.com/doctor123   -> 200 ✅
+              POST /api/auth/login demo@queuelive.com/demo123       -> 200 ✅
+
+          Implementation confirmed at:
+            - server.py:715-729  POST /services/{id}/status validates body.status
+              is in {running, paused, offline} else HTTP 400 with the exact
+              "Invalid status. Use running | paused | offline." message.
+            - server.py:872-880  GET /services/{id}/slots returns locked=true
+              ONLY when status == "closed". For paused/offline, slots are
+              generated and returned normally.
+            - server.py:983-991  POST /appointments distinguishes 3 statuses:
+                closed  -> 400 "Service is currently locked. Bookings will
+                                resume once the provider reactivates their
+                                subscription."
+                paused  -> 400 "Provider has paused the live queue. Please
+                                book a future time slot instead." ONLY when
+                                no scheduled_date+scheduled_time.
+                offline -> no rejection (passthrough).
+
 test_plan:
   current_focus: []
   stuck_tasks: []
@@ -1082,7 +1158,40 @@ test_plan:
 
   - agent: "main"
     message: |
-      New backend changes (2026-04-27, time enforcement):
+      Backend changes (2026-04-28) — separate "manual offline" from "system locked":
+
+      A) POST /api/services/{id}/status now accepts ONLY: running | paused | offline.
+         "closed" is rejected with 400. "closed" is now reserved for system to set
+         when subscription expires (via enforce_client_access).
+      B) POST /api/appointments distinguishes 3 blocked statuses:
+         - "closed" → 400 "Service is currently locked. Bookings will resume once the
+                            provider reactivates their subscription." (system only)
+         - "paused" → 400 "Provider has paused the live queue. Please book a future
+                            time slot instead." — ONLY for live-queue. Future scheduled OK.
+         - "offline" → no rejection. Both scheduled & live-queue allowed (per user req).
+      C) GET /api/services/{id}/slots only returns locked=true for status=="closed".
+      D) Frontend staff dashboard now sends status="offline" (not "closed") so the
+         manual offline button no longer triggers the subscription banner.
+
+      Tests:
+        T1 doctor: POST /services/svc_demo_clinic/status with "closed" → 400.
+           with "offline" → 200. with "paused" → 200. with "running" → 200.
+        T2 doctor sets status=offline. customer:
+             GET /slots?date=<TODAY+7> → locked falsy, slots non-empty.
+             POST /appointments scheduled <TODAY+7> 10:00 → 200 (cleanup).
+             POST /appointments live-queue → 200 (cleanup).
+        T3 doctor sets status=paused. customer:
+             POST /appointments live-queue → 400 "Provider has paused the live queue."
+             POST /appointments scheduled <TODAY+7> 10:00 → 200 (cleanup).
+        T4 doctor sets status=running for restore.
+        T5 Direct DB: svc_demo_clinic.status="closed". customer:
+             POST /appointments scheduled <TODAY+7> 10:00 → 400 with detail starting
+             "Service is currently locked. Bookings will resume once the provider
+              reactivates their subscription."
+           Restore status="running" for cleanup.
+        T6 Regression: admin/doctor/demo login 200.
+
+  - agent: "testing"
       1) Timezone helpers added (DEFAULT_TZ="Asia/Kolkata", _service_tz,
          _service_local_now, _is_past_slot).
       2) GET /api/services/{id}/slots now returns each slot with `past: bool` and

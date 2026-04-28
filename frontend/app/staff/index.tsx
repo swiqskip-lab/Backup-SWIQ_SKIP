@@ -472,16 +472,16 @@ export default function StaffDashboard() {
         ) : null}
 
         <View style={styles.statusSwitcher}>
-          {(['running', 'paused', 'closed'] as const).map((s) => {
+          {(['running', 'paused', 'offline'] as const).map((s) => {
             const COLOR_MAP: Record<string, string> = {
               running: COLORS.statusRunning,  // green
               paused: COLORS.statusPaused,    // orange
-              closed: COLORS.statusDelayed,   // red
+              offline: COLORS.statusDelayed,  // red
             };
             const LABELS: Record<string, string> = {
               running: 'Online',
               paused: 'Paused',
-              closed: 'Offline',
+              offline: 'Offline',
             };
             const active = snap?.status === s;
             return (

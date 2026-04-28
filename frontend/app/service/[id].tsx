@@ -402,7 +402,9 @@ export default function ServiceDetail() {
             {booking ? <ActivityIndicator color="#fff" /> : (
               <Text style={styles.bookBtnText}>
                 {!service.has_published_availability ? 'Awaiting provider availability' :
-                  status === 'closed' ? 'Service closed' :
+                  status === 'closed' ? 'Subscription locked' :
+                  status === 'offline' && !(selectedDate && selectedSlot) ? 'Provider offline · Pick a future slot' :
+                  status === 'paused' && !(selectedDate && selectedSlot) ? 'Queue paused · Pick a future slot' :
                   isReschedule ?
                     (selectedDate && selectedSlot
                       ? `Reschedule to ${prettyDate(selectedDate)} at ${to12h(selectedSlot)}`

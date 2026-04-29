@@ -140,7 +140,17 @@ export default function StaffDashboard() {
     }
   };
 
-  const completeOrSkip = async (appointmentId: string, action: 'complete' | 'skip') => {
+// Status pill colors for appointment list rows.
+function getApptStatusStyle(status: string): { backgroundColor: string; borderColor: string; color: string } {
+  const s = (status || '').toLowerCase();
+  if (s === 'completed') return { backgroundColor: COLORS.statusRunningBg, borderColor: COLORS.statusRunning + '55', color: COLORS.statusRunning };
+  if (s === 'cancelled' || s === 'skipped') return { backgroundColor: COLORS.statusDelayedBg, borderColor: COLORS.statusDelayed + '55', color: COLORS.statusDelayed };
+  if (s === 'in_progress' || s === 'serving') return { backgroundColor: COLORS.statusPaused + '22', borderColor: COLORS.statusPaused + '55', color: COLORS.statusPaused };
+  if (s === 'scheduled') return { backgroundColor: COLORS.primary + '14', borderColor: COLORS.primary + '44', color: COLORS.primary };
+  return { backgroundColor: COLORS.surfaceMuted, borderColor: COLORS.border, color: COLORS.textMuted };
+}
+
+const completeOrSkip = async (appointmentId: string, action: 'complete' | 'skip') => {
     if (!selected) return;
     try {
       await apiRequest(`/services/${selected}/${action}/${appointmentId}`, { method: 'POST' }, token);
@@ -639,15 +649,27 @@ export default function StaffDashboard() {
               testID={`staff-booking-${a.appointment_id}`}
               style={styles.bookingRow}
               onPress={() => openApptDetail(a)}
+              activeOpacity={0.7}
             >
-              <View style={styles.bookingTimeBox}>
-                <Text style={styles.bookingTime}>{a.scheduled_time ? to12h(a.scheduled_time) : '—'}</Text>
+              <View style={styles.bookingTokenBox}>
+                <Text style={styles.bookingTokenLabel}>TOKEN</Text>
+                <Text style={styles.bookingTokenNum}>#{a.queue_number}</Text>
               </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.bookingName}>{a.user_name}</Text>
-                <Text style={styles.bookingMeta}>
-                  {a.user_phone ? a.user_phone + ' · ' : ''}Token #{a.queue_number} · {a.status}
-                </Text>
+              <View style={{ flex: 1, marginLeft: SPACING.sm }}>
+                <Text style={styles.bookingName} numberOfLines={1}>{a.user_name || 'Customer'}</Text>
+                <View style={styles.bookingMetaRow}>
+                  <Ionicons name="time-outline" size={12} color={COLORS.textMuted} />
+                  <Text style={styles.bookingMetaText}>
+                    {a.scheduled_time ? to12h(a.scheduled_time) : 'Live queue'}
+                    {a.scheduled_date ? ` · ${prettyDate(a.scheduled_date)}` : ''}
+                  </Text>
+                </View>
+                {a.user_phone ? (
+                  <View style={styles.bookingMetaRow}>
+                    <Ionicons name="call-outline" size={12} color={COLORS.textMuted} />
+                    <Text style={styles.bookingMetaText}>{a.user_phone}</Text>
+                  </View>
+                ) : null}
                 {a.status === 'cancelled' && a.cancellation_reason ? (
                   <Text style={styles.bookingReason} numberOfLines={2}>
                     ✕ {a.cancellation_reason}{a.cancelled_by ? ` (by ${a.cancelled_by})` : ''}
@@ -657,7 +679,11 @@ export default function StaffDashboard() {
                   <Text style={styles.bookingResched}>↩︎ From {a.rescheduled_from}</Text>
                 ) : null}
               </View>
-              <Ionicons name="chevron-forward" size={18} color={COLORS.textMuted} />
+              <View style={[styles.bookingStatusPill, getApptStatusStyle(a.status)]}>
+                <Text style={[styles.bookingStatusText, { color: getApptStatusStyle(a.status).color }]}>
+                  {(a.status || '').toUpperCase()}
+                </Text>
+              </View>
             </TouchableOpacity>
           ))
         )}
@@ -683,7 +709,11 @@ export default function StaffDashboard() {
               <View style={styles.posBox}><Text style={styles.posText}>#{idx + 1}</Text></View>
               <View style={{ flex: 1 }}>
                 <Text style={styles.waitName}>{a.user_name}</Text>
-                <Text style={styles.waitToken}>Token #{a.queue_number}</Text>
+                <Text style={styles.waitToken}>
+                  Token #{a.queue_number}
+                  {a.scheduled_time ? ` · Slot ${to12h(a.scheduled_time)}` : ''}
+                  {a.user_phone ? ` · ${a.user_phone}` : ''}
+                </Text>
               </View>
               <TouchableOpacity
                 onPress={() => completeOrSkip(a.appointment_id, 'skip')}
@@ -1337,13 +1367,29 @@ const styles = StyleSheet.create({
     padding: SPACING.sm, backgroundColor: COLORS.surface,
     borderRadius: RADIUS.input, borderWidth: 1, borderColor: COLORS.border,
   },
+  bookingTokenBox: {
+    minWidth: 64, paddingVertical: 8, paddingHorizontal: 6,
+    alignItems: 'center', justifyContent: 'center',
+    backgroundColor: COLORS.primary,
+    borderRadius: RADIUS.input,
+  },
+  bookingTokenLabel: { fontSize: 8, letterSpacing: 1.2, color: 'rgba(255,255,255,0.8)', fontWeight: '700' },
+  bookingTokenNum: { fontSize: 18, fontWeight: '800', color: '#fff', marginTop: 1, letterSpacing: 0.5 },
   bookingTimeBox: {
     width: 60, paddingVertical: 6, alignItems: 'center',
     backgroundColor: COLORS.surfaceMuted, borderRadius: RADIUS.input,
   },
   bookingTime: { fontSize: 13, fontWeight: '700', color: COLORS.primary },
-  bookingName: { fontSize: 14, fontWeight: '600', color: COLORS.textMain },
+  bookingName: { fontSize: 15, fontWeight: '700', color: COLORS.textMain },
   bookingMeta: { fontSize: 11, color: COLORS.textMuted, marginTop: 2 },
+  bookingMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 3 },
+  bookingMetaText: { fontSize: 11, color: COLORS.textMuted, fontWeight: '500' },
+  bookingStatusPill: {
+    paddingVertical: 4, paddingHorizontal: 8,
+    borderRadius: RADIUS.pill, borderWidth: 1,
+    alignSelf: 'flex-start',
+  },
+  bookingStatusText: { fontSize: 9, letterSpacing: 0.8, fontWeight: '800' },
   apptBadge: { fontSize: 12, color: COLORS.textMuted, marginTop: SPACING.sm, textTransform: 'capitalize' },
   cancelReasonText: { fontSize: 13, color: COLORS.statusDelayed, marginTop: 4, fontStyle: 'italic' },
   label: { fontSize: 10, letterSpacing: 1.5, color: COLORS.textMuted, fontWeight: '700', marginTop: SPACING.md },

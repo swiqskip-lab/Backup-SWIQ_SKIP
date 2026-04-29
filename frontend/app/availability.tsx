@@ -217,10 +217,12 @@ export default function Availability() {
                     return;
                   }
                   setSelectedOverrideDate(date);
+                  // Only seed an empty (all-OFF) override the FIRST time a date is opened,
+                  // so the date doesn't accidentally get persisted with default Morning+Afternoon
+                  // shifts when the user just wanted to look at it. The user must explicitly
+                  // toggle a shift ON to publish availability for this date.
                   if (!overrides[date]) {
                     const seed = defaults.map((d) => ({ ...d, enabled: false }));
-                    seed[0].enabled = true;
-                    seed[1].enabled = true;
                     setOverrideShifts(date, seed);
                   }
                 };

@@ -1,200 +1,202 @@
 """
-Backend tests for new "manual offline vs system-locked closed" status semantics.
-Reference: review request dated 2026-04-28.
+Backend tests for SWIQ production bug fixes:
+  FIX 1 - is_user_subscribed() auto-trial seeding for brand-new clients
+  FIX 2 - (frontend-only, not tested here)
+Also covers:
+  T2 - offline service still allows customer bookings
+  T3 - cleanup
+  T4 - basic regression (logins, /api/services)
 """
-
 import os
-import sys
 import asyncio
-from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
+import sys
+from datetime import datetime, timedelta, timezone
 
 import requests
-from dotenv import load_dotenv
 from motor.motor_asyncio import AsyncIOMotorClient
+from dotenv import load_dotenv
 
-# Public preview backend URL (frontend/.env: EXPO_PUBLIC_BACKEND_URL)
-BASE = "https://wait-status-live.preview.emergentagent.com"
-API = BASE + "/api"
-SERVICE_ID = "svc_demo_clinic"
-
-# Mongo connection (backend/.env)
 load_dotenv("/app/backend/.env")
-MONGO_URL = os.environ["MONGO_URL"]
-DB_NAME = os.environ["DB_NAME"]
 
-DOCTOR_EMAIL = "doctor@queuelive.com"
-DOCTOR_PW = "doctor123"
-DEMO_EMAIL = "demo@queuelive.com"
-DEMO_PW = "demo123"
-ADMIN_EMAIL = "admin@queuelive.com"
-ADMIN_PW = "admin123"
+MONGO_URL = os.environ["MONGO_URL"]
+DB_NAME = os.environ.get("DB_NAME", "test_database")
+
+# Resolve backend public URL from frontend .env
+FRONTEND_ENV = "/app/frontend/.env"
+BASE = None
+with open(FRONTEND_ENV) as f:
+    for line in f:
+        if line.startswith("EXPO_PUBLIC_BACKEND_URL="):
+            BASE = line.split("=", 1)[1].strip().strip('"')
+if not BASE:
+    sys.exit("Could not resolve backend URL")
+API = BASE.rstrip("/") + "/api"
+print(f"Testing backend: {API}")
+
+ADMIN = ("admin@queuelive.com", "admin123")
+DOCTOR = ("doctor@queuelive.com", "doctor123")
+CUSTOMER = ("demo@queuelive.com", "demo123")
 
 results = []
 
-def log(name, ok, detail=""):
-    status = "PASS" if ok else "FAIL"
-    print(f"[{status}] {name}: {detail}")
-    results.append((name, ok, detail))
 
-def login(email, pw):
-    r = requests.post(API + "/auth/login", json={"email": email, "password": pw}, timeout=30)
-    if r.status_code != 200:
-        raise RuntimeError(f"Login failed for {email}: {r.status_code} {r.text}")
+def check(name, cond, detail=""):
+    status = "PASS" if cond else "FAIL"
+    results.append((status, name, detail))
+    print(f"[{status}] {name}  {detail}")
+    return cond
+
+
+def login(email, password):
+    r = requests.post(f"{API}/auth/login", json={"email": email, "password": password}, timeout=30)
+    assert r.status_code == 200, f"Login failed for {email}: {r.status_code} {r.text}"
     return r.json()["access_token"]
 
-def hdrs(tok):
-    return {"Authorization": "Bearer " + tok}
 
-def set_status(doctor_tok, status):
-    return requests.post(API + f"/services/{SERVICE_ID}/status",
-                         json={"status": status},
-                         headers=hdrs(doctor_tok),
-                         timeout=30)
+def hdr(tok):
+    return {"Authorization": f"Bearer {tok}"}
 
-def book(customer_tok, scheduled_date=None, scheduled_time=None):
-    body = {"service_id": SERVICE_ID}
-    if scheduled_date and scheduled_time:
-        body["scheduled_date"] = scheduled_date
-        body["scheduled_time"] = scheduled_time
-    return requests.post(API + "/appointments",
-                         json=body,
-                         headers=hdrs(customer_tok),
-                         timeout=30)
 
-async def mongo_delete_appointment(appt_id):
-    cli = AsyncIOMotorClient(MONGO_URL)
-    db = cli[DB_NAME]
+async def mongo_prep(doctor_email):
+    client = AsyncIOMotorClient(MONGO_URL)
+    db = client[DB_NAME]
+    user = await db.users.find_one({"email": doctor_email}, {"_id": 0, "user_id": 1, "email": 1})
+    if not user:
+        raise RuntimeError("doctor user not found")
+    uid = user["user_id"]
+    del_res = await db.subscriptions.delete_many({"user_id": uid})
+    await db.services.update_one(
+        {"service_id": "svc_demo_clinic"},
+        {"$set": {"status": "running"}},
+    )
+    client.close()
+    return uid, del_res.deleted_count
+
+
+async def mongo_check_trial(uid):
+    client = AsyncIOMotorClient(MONGO_URL)
+    db = client[DB_NAME]
+    sub = await db.subscriptions.find_one({"user_id": uid}, {"_id": 0})
+    client.close()
+    return sub
+
+
+async def mongo_delete_appt(appt_id):
+    client = AsyncIOMotorClient(MONGO_URL)
+    db = client[DB_NAME]
     await db.appointments.delete_one({"appointment_id": appt_id})
-    cli.close()
+    client.close()
 
-async def mongo_set_service_status(status):
-    cli = AsyncIOMotorClient(MONGO_URL)
-    db = cli[DB_NAME]
-    await db.services.update_one({"service_id": SERVICE_ID}, {"$set": {"status": status}})
-    cli.close()
 
 def main():
-    target_date = (datetime.now(ZoneInfo("Asia/Kolkata")) + timedelta(days=7)).date().isoformat()
-    print(f"target_date (TODAY+7 IST) = {target_date}")
+    admin_tok = login(*ADMIN)
+    check("admin login", True)
+    doctor_tok = login(*DOCTOR)
+    check("doctor login", True)
+    customer_tok = login(*CUSTOMER)
+    check("customer login", True)
 
-    # Logins
-    doc_tok = login(DOCTOR_EMAIL, DOCTOR_PW)
-    cust_tok = login(DEMO_EMAIL, DEMO_PW)
+    # =============== T1 — auto-trial fix ===============
+    print("\n=== T1 — auto-trial subscription seeding ===")
 
-    # ---------- T1: validation - manual statuses ----------
-    print("\n=== T1: validation ===")
-    r = set_status(doc_tok, "closed")
-    detail = ""
-    try:
-        detail = r.json().get("detail", "")
-    except Exception:
-        pass
-    ok = r.status_code == 400 and detail.startswith("Invalid status")
-    log("T1.closed-rejected-400", ok, f"{r.status_code} detail='{detail}'")
+    r = requests.put(
+        f"{API}/admin/subscription/config",
+        json={"enabled": True, "free_trial_days": 14, "payment_mode": "mock"},
+        headers=hdr(admin_tok),
+        timeout=30,
+    )
+    check("PUT /admin/subscription/config enabled=true", r.status_code == 200,
+          f"status={r.status_code} body={r.text[:200]}")
 
-    for s in ["offline", "paused", "running"]:
-        r = set_status(doc_tok, s)
-        body = r.json() if r.status_code == 200 else {}
-        ok = r.status_code == 200 and body.get("status") == s
-        log(f"T1.{s}-200", ok, f"{r.status_code} status={body.get('status') if r.status_code==200 else r.text[:120]}")
+    doctor_uid, deleted = asyncio.run(mongo_prep(DOCTOR[0]))
+    print(f"  doctor user_id={doctor_uid}, deleted {deleted} subscription records")
+    check("mongo cleanup (subs deleted, service=running)", True)
 
-    # ---------- T2: offline allows everything ----------
-    print("\n=== T2: offline ===")
-    r = set_status(doc_tok, "offline")
-    log("T2.set-offline", r.status_code == 200, f"{r.status_code}")
+    r = requests.get(f"{API}/services/svc_demo_clinic", headers=hdr(doctor_tok), timeout=30)
+    svc_body = r.json() if r.status_code == 200 else {}
+    check("T1a GET /services/svc_demo_clinic (doctor) -> 200", r.status_code == 200,
+          f"status={r.status_code}")
+    check("T1b service.status == 'running' (NOT 'closed') after auto-trial seed",
+          svc_body.get("status") == "running", f"status={svc_body.get('status')!r}")
 
-    r = requests.get(API + f"/services/{SERVICE_ID}/slots",
-                     params={"date": target_date},
-                     headers=hdrs(cust_tok), timeout=30)
-    j = r.json() if r.status_code == 200 else {}
-    locked = j.get("locked")
-    slots = j.get("slots", [])
-    ok = (r.status_code == 200) and (not locked) and (len(slots) > 0)
-    log("T2.slots-not-locked-non-empty", ok, f"status={r.status_code} locked={locked} slots={len(slots)}")
+    sub = asyncio.run(mongo_check_trial(doctor_uid))
+    has_trial = bool(sub and sub.get("status") == "trial" and sub.get("trial_ends_at"))
+    trial_future = False
+    if has_trial:
+        te = sub["trial_ends_at"]
+        if isinstance(te, str):
+            te = datetime.fromisoformat(te.replace("Z", "+00:00"))
+        if te.tzinfo is None:
+            te = te.replace(tzinfo=timezone.utc)
+        trial_future = te > datetime.now(timezone.utc)
+    check("T1c Mongo: doctor has status=='trial' with trial_ends_at in the future",
+          has_trial and trial_future, f"sub={sub}")
 
-    # Scheduled booking
-    r = book(cust_tok, target_date, "10:00")
+    r = requests.post(f"{API}/services/svc_demo_clinic/status",
+                      json={"status": "offline"}, headers=hdr(doctor_tok), timeout=30)
+    check("T1d POST /services/svc_demo_clinic/status offline -> 200",
+          r.status_code == 200 and r.json().get("status") == "offline",
+          f"status={r.status_code} body={r.text[:200]}")
+
+    r = requests.get(f"{API}/services/svc_demo_clinic", headers=hdr(doctor_tok), timeout=30)
+    status_seen = r.json().get("status") if r.status_code == 200 else None
+    check("T1e GET after manual offline shows 'offline' (NOT clobbered to 'closed')",
+          r.status_code == 200 and status_seen == "offline", f"status_seen={status_seen!r}")
+
+    # =============== T2 — offline still allows customer bookings ===============
+    print("\n=== T2 — offline allows customer bookings ===")
+    ist = timezone(timedelta(hours=5, minutes=30))
+    target_date = (datetime.now(ist) + timedelta(days=7)).strftime("%Y-%m-%d")
+
+    r = requests.post(f"{API}/appointments",
+                      json={"service_id": "svc_demo_clinic",
+                            "scheduled_date": target_date, "scheduled_time": "10:00"},
+                      headers=hdr(customer_tok), timeout=30)
     ok = r.status_code == 200
-    appt_id_sched = None
-    if ok:
-        appt_id_sched = r.json().get("appointment_id")
-    log("T2.scheduled-booking-200", ok, f"{r.status_code} appt={appt_id_sched} {r.text[:200] if not ok else ''}")
-    if appt_id_sched:
-        asyncio.run(mongo_delete_appointment(appt_id_sched))
+    appt_id = r.json().get("appointment_id") if ok else None
+    check("T2 POST /appointments while offline -> 200", ok,
+          f"status={r.status_code} body={r.text[:300]}")
+    if appt_id:
+        asyncio.run(mongo_delete_appt(appt_id))
+        print(f"  cleaned up appointment {appt_id}")
 
-    # Live-queue booking
-    r = book(cust_tok)
-    ok = r.status_code == 200
-    appt_id_live = None
-    if ok:
-        appt_id_live = r.json().get("appointment_id")
-    log("T2.live-queue-booking-200", ok, f"{r.status_code} appt={appt_id_live} {r.text[:200] if not ok else ''}")
-    if appt_id_live:
-        asyncio.run(mongo_delete_appointment(appt_id_live))
+    # =============== T3 — cleanup ===============
+    print("\n=== T3 — cleanup ===")
+    r = requests.post(f"{API}/services/svc_demo_clinic/status",
+                      json={"status": "running"}, headers=hdr(doctor_tok), timeout=30)
+    check("T3a restore service status=running",
+          r.status_code == 200 and r.json().get("status") == "running",
+          f"status={r.status_code}")
 
-    # ---------- T3: paused blocks live-queue, allows scheduled ----------
-    print("\n=== T3: paused ===")
-    r = set_status(doc_tok, "paused")
-    log("T3.set-paused", r.status_code == 200, f"{r.status_code}")
+    r = requests.put(f"{API}/admin/subscription/config",
+                     json={"enabled": False}, headers=hdr(admin_tok), timeout=30)
+    check("T3b disable subscription mode", r.status_code == 200, f"status={r.status_code}")
 
-    r = book(cust_tok)  # live queue
-    detail = ""
-    try:
-        detail = r.json().get("detail", "")
-    except Exception:
-        pass
-    ok = r.status_code == 400 and detail.startswith("Provider has paused the live queue.")
-    log("T3.live-queue-blocked-400", ok, f"{r.status_code} detail='{detail}'")
+    # =============== T4 — regression ===============
+    print("\n=== T4 — regression ===")
+    for email, pw, label in [(ADMIN[0], ADMIN[1], "admin"),
+                              (DOCTOR[0], DOCTOR[1], "doctor"),
+                              (CUSTOMER[0], CUSTOMER[1], "customer")]:
+        r = requests.post(f"{API}/auth/login",
+                          json={"email": email, "password": pw}, timeout=30)
+        check(f"T4 login {label}", r.status_code == 200, f"status={r.status_code}")
 
-    r = book(cust_tok, target_date, "10:00")
-    ok = r.status_code == 200
-    appt_id_sched2 = None
-    if ok:
-        appt_id_sched2 = r.json().get("appointment_id")
-    log("T3.scheduled-booking-200", ok, f"{r.status_code} appt={appt_id_sched2} {r.text[:200] if not ok else ''}")
-    if appt_id_sched2:
-        asyncio.run(mongo_delete_appointment(appt_id_sched2))
+    r = requests.get(f"{API}/services", headers=hdr(customer_tok), timeout=30)
+    services_ok = r.status_code == 200 and isinstance(r.json(), list) and len(r.json()) > 0
+    check("T4 GET /services (customer) -> 200 list", services_ok, f"status={r.status_code}")
+    if services_ok:
+        missing = [s.get("service_id") for s in r.json() if "has_published_availability" not in s]
+        check("T4 every service has 'has_published_availability' flag",
+              not missing, f"missing_on={missing}")
 
-    # ---------- T4: restore running ----------
-    print("\n=== T4: restore running ===")
-    r = set_status(doc_tok, "running")
-    log("T4.set-running", r.status_code == 200, f"{r.status_code}")
+    print("\n================ SUMMARY ================")
+    fails = [x for x in results if x[0] == "FAIL"]
+    for s, n, _ in results:
+        print(f"[{s}] {n}")
+    print(f"\nTotal: {len(results)}, PASS: {len(results) - len(fails)}, FAIL: {len(fails)}")
+    if fails:
+        sys.exit(1)
 
-    # ---------- T5: system-locked closed ----------
-    print("\n=== T5: system-locked closed (direct mongo) ===")
-    asyncio.run(mongo_set_service_status("closed"))
-    r = book(cust_tok, target_date, "10:00")
-    detail = ""
-    try:
-        detail = r.json().get("detail", "")
-    except Exception:
-        pass
-    expected_prefix = "Service is currently locked. Bookings will resume once the provider reactivates their subscription."
-    ok = r.status_code == 400 and detail.startswith(expected_prefix)
-    log("T5.closed-blocks-bookings-400", ok, f"{r.status_code} detail='{detail}'")
-    # Restore
-    asyncio.run(mongo_set_service_status("running"))
-
-    # Sanity: confirm restored to running
-    sresp = requests.get(API + f"/services/{SERVICE_ID}", timeout=30)
-    s_json = sresp.json() if sresp.status_code == 200 else {}
-    log("T5.restored-running", s_json.get("status") == "running", f"status={s_json.get('status')}")
-
-    # ---------- T6: regression logins ----------
-    print("\n=== T6: regression logins ===")
-    for em, pw in [(ADMIN_EMAIL, ADMIN_PW), (DOCTOR_EMAIL, DOCTOR_PW), (DEMO_EMAIL, DEMO_PW)]:
-        r = requests.post(API + "/auth/login", json={"email": em, "password": pw}, timeout=30)
-        log(f"T6.login-{em}", r.status_code == 200, f"{r.status_code}")
-
-    # ---------- summary ----------
-    total = len(results)
-    passed = sum(1 for _, ok, _ in results if ok)
-    print(f"\n========= {passed}/{total} PASS =========")
-    for name, ok, detail in results:
-        if not ok:
-            print(f"   FAIL {name}: {detail}")
-    return 0 if passed == total else 1
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

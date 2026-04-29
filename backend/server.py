@@ -2000,13 +2000,30 @@ def _days_left(dt: Optional[datetime]) -> int:
     return max(0, int(delta.total_seconds() // 86400))
 
 async def is_user_subscribed(user_id: str) -> bool:
-    """True if trial still running or subscription active."""
+    """True if trial still running or subscription active.
+    If subscription mode is enabled and the user has no record yet, automatically
+    grant them a fresh trial (so brand-new clients don't get instantly locked
+    when an admin enables subscription mode globally)."""
     cfg = await get_sub_config()
     if not cfg.get("enabled", False):
         return True  # Subscription mode is OFF, all clients have full access
     sub = await db.subscriptions.find_one({"user_id": user_id}, {"_id": 0})
     if not sub:
-        return False
+        # First-touch trial seeding — keeps a freshly-toggled subscription mode
+        # from immediately locking out every existing client.
+        trial_days = int(cfg.get("free_trial_days") or 14)
+        trial_ends = datetime.now(timezone.utc) + timedelta(days=trial_days)
+        await db.subscriptions.insert_one({
+            "subscription_id": f"sub_{uuid.uuid4().hex[:12]}",
+            "user_id": user_id,
+            "status": "trial",
+            "plan": None,
+            "trial_started_at": datetime.now(timezone.utc),
+            "trial_ends_at": trial_ends,
+            "expires_at": None,
+            "created_at": datetime.now(timezone.utc),
+        })
+        return True
     now = datetime.now(timezone.utc)
     if sub["status"] == "active" and sub.get("expires_at"):
         exp = sub["expires_at"]

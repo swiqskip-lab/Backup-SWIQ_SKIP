@@ -1150,11 +1150,89 @@ metadata:
                                 no scheduled_date+scheduled_time.
                 offline -> no rejection (passthrough).
 
+  - task: "Auto-trial subscription seeding + offline status persistence"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: |
+          Verified end-to-end via /app/backend_test.py against the public preview URL
+          (2026-04-29). 18/18 assertions PASS. No backend code modified.
+
+          T1 — Auto-trial subscription seeding (FIX 1):
+            - PUT /api/admin/subscription/config (admin) with
+              {"enabled":true,"free_trial_days":14,"payment_mode":"mock"} -> 200. ✅
+            - Mongo prep (motor + /app/backend/.env, DB=test_database):
+              - doctor@queuelive.com -> user_id=user_0899cdaee49c
+              - db.subscriptions.delete_many({user_id: doctor_uid}) -> 0 deleted
+                (doctor had no existing records)
+              - db.services svc_demo_clinic -> status='running' ✅
+            T1a GET /api/services/svc_demo_clinic as doctor -> 200. ✅
+            T1b response.status == "running" (NOT "closed"). Proves is_user_subscribed
+                auto-seeded a trial record before enforce_client_access ran, so the
+                service was not flipped to 'closed'. ✅
+            T1c Mongo re-check: db.subscriptions now contains exactly one record
+                for doctor_uid with
+                  subscription_id: 'sub_0e80179dd617',
+                  status: 'trial', plan: None,
+                  trial_started_at: 2026-04-29 18:25:11 UTC,
+                  trial_ends_at:    2026-05-13 18:25:11 UTC  (≈ +14 days, in future) ✅
+            T1d POST /api/services/svc_demo_clinic/status {"status":"offline"} as
+                doctor -> 200, body.status == "offline". ✅
+            T1e GET /api/services/svc_demo_clinic again -> 200, status still
+                "offline" (NOT clobbered back to "closed" by enforce_client_access).
+                Confirms manual offline persists when the user has an active trial. ✅
+
+          T2 — Offline still allows customer bookings (regression of prior fix):
+            Target date = TODAY+7 IST = 2026-05-06, scheduled_time "10:00".
+            POST /api/appointments as demo@queuelive.com -> 200.
+            appointment_id=appt_f08714dadb, status="scheduled". Cleaned up via
+            db.appointments.delete_one({appointment_id}). ✅
+
+          T3 — Cleanup:
+            - POST /services/svc_demo_clinic/status {"status":"running"} (doctor) -> 200,
+              body.status == "running". ✅
+            - PUT /api/admin/subscription/config {"enabled":false} (admin) -> 200. ✅
+
+          T4 — Regression:
+            - Logins admin@queuelive.com / doctor@queuelive.com / demo@queuelive.com
+              all -> 200. ✅
+            - GET /api/services (customer) -> 200, list of 5 seed services, and every
+              single service carries the `has_published_availability` flag
+              (missing_on=[]). ✅
+
+          Implementation confirmed at server.py:2002-2026: when cfg.enabled is true
+          and no subscription row exists for the user, a fresh doc is inserted with
+          status="trial" and trial_ends_at = now + free_trial_days, then True is
+          returned. This is exactly what unblocks brand-new clients from being
+          instantly locked on first hit of enforce_client_access.
+
 test_plan:
   current_focus: []
   stuck_tasks: []
   test_all: false
   test_priority: "high_first"
+
+agent_communication:
+    - agent: "testing"
+      message: |
+        2026-04-29 — Auto-trial + offline-status persistence fix verified.
+        All 18 backend assertions (T1 auto-trial seed, T2 offline booking,
+        T3 cleanup, T4 regression) PASSED against the public preview URL.
+        - is_user_subscribed() correctly auto-creates a 14-day trial when
+          subscription mode is enabled and the user has no record yet.
+        - Service.status="offline" is NOT clobbered to "closed" by
+          enforce_client_access anymore because the user is now in trial.
+        - Customer booking still succeeds against an offline service.
+        - Final state: subscription mode disabled, service status=running,
+          doctor has a trial subscription seeded (harmless since
+          subscription mode is OFF).
+        No backend code was modified during testing.
 
   - agent: "main"
     message: |

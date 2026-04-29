@@ -15,7 +15,7 @@
       }
     },
     "android": {
-      "package": "com.swiqskip.android",
+      "package": "com.swiq.app",
       "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",

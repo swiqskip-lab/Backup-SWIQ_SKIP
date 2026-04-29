@@ -51,3 +51,33 @@ export function prettyDate(iso?: string | null): string {
   if (isNaN(d.getTime())) return iso;
   return d.toLocaleDateString('en', { weekday: 'short', day: '2-digit', month: 'short' });
 }
+
+// Build the local-date ISO string (YYYY-MM-DD) using LOCAL time components,
+// not UTC. `Date.toISOString()` is in UTC and corrupts the date for any
+// non-UTC user (e.g. an IST user at 04:00 AM would get yesterday's date).
+export function localIso(d: Date = new Date()): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+// Inspect a service's published availability for a given local date.
+// Returns 'unavailable' (red) | 'available' (green) | 'none' (no shifts).
+export function getDayAvailabilityKind(
+  service: any,
+  iso: string,
+): 'unavailable' | 'available' | 'none' {
+  if (!service) return 'none';
+  if ((service.unavailable_dates || []).includes(iso)) return 'unavailable';
+  const overrides = service.date_shift_overrides || {};
+  const perDate = overrides[iso];
+  if (Array.isArray(perDate) && perDate.length > 0) {
+    if (perDate.some((s: any) => s && s.enabled)) return 'available';
+    return 'none'; // override exists but everything disabled
+  }
+  // No per-date override — fall back to default shifts (rarely used now).
+  const def = service.shifts || [];
+  if (def.some((s: any) => s && s.enabled)) return 'available';
+  return 'none';
+}

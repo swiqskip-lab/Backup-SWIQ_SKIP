@@ -21,7 +21,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import { apiRequest, BACKEND, useAuth } from '../../auth';
 import { COLORS, SPACING, RADIUS } from '../../theme';
-import { to12h, prettyDate } from '../../utils/time';
+import { to12h, prettyDate, localIso, getDayAvailabilityKind } from '../../utils/time';
 
 export default function StaffDashboard() {
   const { user, token, logout } = useAuth();
@@ -39,7 +39,7 @@ export default function StaffDashboard() {
   const [walkInTime, setWalkInTime] = useState('');
   const [walkInSlots, setWalkInSlots] = useState<any[]>([]);
   const [walkInSlotsLoading, setWalkInSlotsLoading] = useState(false);
-  const [bookingsDate, setBookingsDate] = useState<string>(new Date().toISOString().slice(0, 10));
+  const [bookingsDate, setBookingsDate] = useState<string>(localIso(new Date()));
   const [bookings, setBookings] = useState<any[]>([]);
   const [selectedAppt, setSelectedAppt] = useState<any | null>(null);
   const [apptUser, setApptUser] = useState<any | null>(null);
@@ -588,19 +588,43 @@ export default function StaffDashboard() {
           {Array.from({ length: 14 }).map((_, i) => {
             const d = new Date();
             d.setDate(d.getDate() + i);
-            const iso = d.toISOString().slice(0, 10);
+            const iso = localIso(d);
             const active = bookingsDate === iso;
+            const kind = getDayAvailabilityKind(service, iso);
+            const unavail = kind === 'unavailable';
+            const hasAvail = kind === 'available';
             return (
               <TouchableOpacity
                 key={iso}
                 testID={`staff-bookings-date-${iso}`}
                 onPress={() => setBookingsDate(iso)}
-                style={[styles.dayPill, active && styles.dayPillActive]}
+                style={[
+                  styles.dayPill,
+                  active && styles.dayPillActive,
+                  unavail && { backgroundColor: COLORS.statusDelayedBg, borderColor: COLORS.statusDelayed + '66' },
+                ]}
               >
-                <Text style={[styles.dayDow, active && { color: '#fff' }]}>
+                <Text style={[
+                  styles.dayDow,
+                  active && { color: '#fff' },
+                  unavail && { color: COLORS.statusDelayed },
+                ]}>
                   {d.toLocaleDateString('en', { weekday: 'short' }).toUpperCase()}
                 </Text>
-                <Text style={[styles.dayNum, active && { color: '#fff' }]}>{d.getDate()}</Text>
+                <Text style={[
+                  styles.dayNum,
+                  active && { color: '#fff' },
+                  unavail && { color: COLORS.statusDelayed, textDecorationLine: 'line-through' },
+                ]}>{d.getDate()}</Text>
+                <View style={[
+                  styles.dayPillDot,
+                  unavail
+                    ? { backgroundColor: COLORS.statusDelayed }
+                    : hasAvail
+                      ? { backgroundColor: COLORS.statusRunning }
+                      : { backgroundColor: 'transparent' },
+                  active && hasAvail && { backgroundColor: '#fff' },
+                ]} />
               </TouchableOpacity>
             );
           })}
@@ -717,9 +741,11 @@ export default function StaffDashboard() {
               {Array.from({ length: 14 }).map((_, i) => {
                 const d = new Date();
                 d.setDate(d.getDate() + i);
-                const iso = d.toISOString().slice(0, 10);
+                const iso = localIso(d);
                 const off = (service?.unavailable_dates || []).includes(iso);
                 const active = walkInDate === iso;
+                const kind = getDayAvailabilityKind(service, iso);
+                const hasAvail = kind === 'available';
                 return (
                   <TouchableOpacity
                     key={iso}
@@ -753,6 +779,15 @@ export default function StaffDashboard() {
                       {off ? 'OFF' : d.toLocaleDateString('en', { month: 'short' }).toUpperCase()}
                     </Text>
                     {off ? <View style={styles.dayPillStrike} /> : null}
+                    <View style={[
+                      styles.dayPillDot,
+                      off
+                        ? { backgroundColor: COLORS.statusDelayed }
+                        : hasAvail
+                          ? { backgroundColor: COLORS.statusRunning }
+                          : { backgroundColor: 'transparent' },
+                      active && hasAvail && { backgroundColor: '#fff' },
+                    ]} />
                   </TouchableOpacity>
                 );
               })}
@@ -870,9 +905,11 @@ export default function StaffDashboard() {
                   {Array.from({ length: 30 }).map((_, i) => {
                     const d = new Date();
                     d.setDate(d.getDate() + i);
-                    const iso = d.toISOString().slice(0, 10);
+                    const iso = localIso(d);
                     const off = (service?.unavailable_dates || []).includes(iso);
                     const active = rescheduleDate === iso;
+                    const kind = getDayAvailabilityKind(service, iso);
+                    const hasAvail = kind === 'available';
                     return (
                       <TouchableOpacity
                         key={iso}
@@ -906,6 +943,15 @@ export default function StaffDashboard() {
                           {off ? 'OFF' : d.toLocaleDateString('en', { month: 'short' }).toUpperCase()}
                         </Text>
                         {off ? <View style={styles.dayPillStrike} /> : null}
+                        <View style={[
+                          styles.dayPillDot,
+                          off
+                            ? { backgroundColor: COLORS.statusDelayed }
+                            : hasAvail
+                              ? { backgroundColor: COLORS.statusRunning }
+                              : { backgroundColor: 'transparent' },
+                          active && hasAvail && { backgroundColor: '#fff' },
+                        ]} />
                       </TouchableOpacity>
                     );
                   })}
@@ -1249,6 +1295,10 @@ const styles = StyleSheet.create({
   dayPillStrike: {
     position: 'absolute', left: 6, right: 6, top: '50%',
     height: 1.5, backgroundColor: COLORS.statusDelayed + '77', transform: [{ rotate: '-14deg' }],
+  },
+  dayPillDot: {
+    position: 'absolute', top: 4, right: 5,
+    width: 6, height: 6, borderRadius: 3,
   },
   dayDow: { fontSize: 9, letterSpacing: 1, color: COLORS.textMuted, fontWeight: '600' },
   dayNum: { fontSize: 20, fontWeight: '700', color: COLORS.primary, marginTop: 2 },

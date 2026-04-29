@@ -19,7 +19,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import { apiRequest, BACKEND, useAuth } from '../../auth';
 import { COLORS, SPACING, RADIUS, getServiceStatusInfo } from '../../theme';
-import { to12h, prettyDate } from '../../utils/time';
+import { to12h, prettyDate, localIso, getDayAvailabilityKind } from '../../utils/time';
 
 export default function ServiceDetail() {
   const { id, reschedule_appt } = useLocalSearchParams<{ id: string; reschedule_appt?: string }>();
@@ -263,9 +263,11 @@ export default function ServiceDetail() {
               <>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
               {next30Days.map((d) => {
-                const iso = d.toISOString().slice(0, 10);
+                const iso = localIso(d);
                 const unavail = (service.unavailable_dates || []).includes(iso);
                 const active = selectedDate === iso;
+                const kind = getDayAvailabilityKind(service, iso);
+                const hasAvail = kind === 'available';
                 return (
                   <TouchableOpacity
                     key={iso}
@@ -301,6 +303,16 @@ export default function ServiceDetail() {
                       {unavail ? 'OFF' : d.toLocaleDateString('en', { month: 'short' }).toUpperCase()}
                     </Text>
                     {unavail ? <View style={styles.dateCellStrike} /> : null}
+                    {/* Top-right indicator dot: red for unavailable, green for available, none otherwise */}
+                    <View style={[
+                      styles.dateCellDot,
+                      unavail
+                        ? { backgroundColor: COLORS.statusDelayed }
+                        : hasAvail
+                          ? { backgroundColor: COLORS.statusRunning }
+                          : { backgroundColor: 'transparent' },
+                      active && hasAvail && { backgroundColor: '#fff' },
+                    ]} />
                   </TouchableOpacity>
                 );
               })}
@@ -629,6 +641,10 @@ const styles = StyleSheet.create({
   dateCellStrike: {
     position: 'absolute', left: 6, right: 6, top: '50%',
     height: 1.5, backgroundColor: COLORS.statusDelayed + '77', transform: [{ rotate: '-14deg' }],
+  },
+  dateCellDot: {
+    position: 'absolute', top: 5, right: 6,
+    width: 6, height: 6, borderRadius: 3,
   },
   dateDow: { fontSize: 10, letterSpacing: 1, color: COLORS.textMuted, fontWeight: '600' },
   dateNum: { fontSize: 20, fontWeight: '700', color: COLORS.primary, marginTop: 2 },

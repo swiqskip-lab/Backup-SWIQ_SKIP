@@ -2071,7 +2071,60 @@ agent_communication:
 
           Final state: svc_demo_clinic restored to original shifts + overrides.
 
+  - task: "Phase 3: Status-change notifications"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: |
+          Phase 3 status-change notifications verified end-to-end via
+          /app/backend_test.py against the public preview URL (2026-04-29).
+          ALL 6 scenarios (T0..T6) PASS. No backend code modified.
+
+            T0 Setup: Login demo@queuelive.com → booked future appointment for
+               svc_demo_clinic at 2026-05-07 10:00 (TODAY+7 IST). Captured
+               initial customer notification count N0=4.
+            T1 Logged in doctor@queuelive.com, set status running (idempotent),
+               then paused → 200 each.
+            T2 Customer GET /api/notifications → count went 4 → 5. New notification
+               present with type=="queue_paused" and title=="⏸ City Health Clinic
+               paused the queue" (contains 'paused' case-insensitive). ✅
+            T3 Doctor set status offline → 200. Customer GET /notifications:
+               count 5 → 6. New notification present with type=="queue_offline"
+               and title=="🔴 City Health Clinic went offline". ✅
+            T4 Doctor set status running → 200. Customer GET /notifications:
+               count 6 → 7. New notification present with type=="queue_started"
+               and title=="🟢 City Health Clinic resumed the queue". ✅
+            T5 Doctor set status running again (no actual change) → 200.
+               Customer GET /notifications: count remained 7 → 7. No duplicate
+               notification created when status didn't change. ✅
+            T6 Cleanup: DELETE /api/appointments/{id} as customer → 200.
+               Re-verified logins admin/doctor/demo → 200/200/200. ✅
+
+          Implementation confirmed (read-only review):
+            - server.py:715-749  POST /services/{id}/status. After find_one_and_update,
+              compares prior.status != body.status. Iterates appointments where
+              status ∈ {waiting, scheduled, serving} and calls create_notification
+              per active customer with the correct ntype/title/message — including
+              the required 🟢 / ⏸ / 🔴 emojis in titles for running/paused/offline.
+
 agent_communication:
+  - agent: "testing"
+    message: |
+      Phase 3 status-change notifications (2026-04-29): 6/6 PASS via
+      /app/backend_test.py. Provider status changes (running/paused/offline)
+      correctly create per-customer notifications for active appointments
+      (waiting/scheduled/serving). Idempotent change does NOT create a duplicate
+      (T5). Notification types queue_started / queue_paused / queue_offline all
+      verified with the spec'd emoji-prefixed titles. Customer test data cleaned
+      up (appointment cancelled, service back to running). No backend code
+      modified.
+
   - agent: "testing"
     message: |
       "No-published-availability hides dates/slots and blocks booking" regression

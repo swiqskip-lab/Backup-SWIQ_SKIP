@@ -1,184 +1,191 @@
-"""Backend tests for:
-1) GET /api/server/time
-2) POST /api/services/{id}/availability reconcile (unavailable_dates vs date_shift_overrides)
-3) Regression: slots and logins
-"""
+"""Phase 3 Status-change Notifications Test
+Tests provider status changes (running/paused/offline) create in-app
+notifications for active customers."""
 import sys
-import requests
-from datetime import datetime, timezone, timedelta
+import time
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
-import re as _re
+import requests
 
-BASE = "https://wait-status-live.preview.emergentagent.com/api"
+BASE_URL = "https://wait-status-live.preview.emergentagent.com/api"
+SERVICE_ID = "svc_demo_clinic"
 
-PASS = []
-FAIL = []
 
-def ok(name, cond, info=""):
-    if cond:
-        PASS.append(name)
-        print(f"[PASS] {name}  {info}")
-    else:
-        FAIL.append(f"{name}  {info}")
-        print(f"[FAIL] {name}  {info}")
+def login(email: str, password: str) -> dict:
+    r = requests.post(f"{BASE_URL}/auth/login", json={"email": email, "password": password}, timeout=15)
+    assert r.status_code == 200, f"login {email} failed {r.status_code}: {r.text}"
+    return r.json()
 
-def login(email, password):
-    r = requests.post(f"{BASE}/auth/login", json={"email": email, "password": password}, timeout=20)
-    r.raise_for_status()
-    return r.json()["access_token"]
 
-# ---------- T1 ----------
-print("\n--- T1: GET /api/server/time (default Asia/Kolkata) ---")
-r = requests.get(f"{BASE}/server/time", timeout=15)
-ok("T1.status_200", r.status_code == 200, f"got {r.status_code}")
-body = r.json() if r.status_code == 200 else {}
-print("  body:", body)
-ok("T1.has_keys", all(k in body for k in ["utc","local","today_iso","now_hhmm","timezone"]),
-   f"keys={list(body.keys())}")
-ok("T1.utc_has_offset", "+00:00" in (body.get("utc") or ""), f"utc={body.get('utc')}")
-ok("T1.local_has_ist_offset", "+05:30" in (body.get("local") or ""), f"local={body.get('local')}")
-ok("T1.today_iso_format", bool(_re.fullmatch(r"\d{4}-\d{2}-\d{2}", body.get("today_iso") or "")),
-   f"today_iso={body.get('today_iso')}")
-ok("T1.now_hhmm_format", bool(_re.fullmatch(r"\d{2}:\d{2}", body.get("now_hhmm") or "")),
-   f"now_hhmm={body.get('now_hhmm')}")
-ok("T1.tz_kolkata", body.get("timezone") == "Asia/Kolkata", f"tz={body.get('timezone')}")
+def auth(token: str) -> dict:
+    return {"Authorization": f"Bearer {token}"}
 
-expected_today_ist = datetime.now(timezone.utc).astimezone(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d")
-ok("T1.today_iso_matches_ist", body.get("today_iso") == expected_today_ist,
-   f"server={body.get('today_iso')} vs expected={expected_today_ist}")
 
-# ---------- T2 ----------
-print("\n--- T2: GET /api/server/time?tz=America/New_York ---")
-r = requests.get(f"{BASE}/server/time", params={"tz": "America/New_York"}, timeout=15)
-ok("T2.status_200", r.status_code == 200, f"got {r.status_code}")
-body2 = r.json() if r.status_code == 200 else {}
-print("  body:", body2)
-ok("T2.tz_newyork", body2.get("timezone") == "America/New_York", f"tz={body2.get('timezone')}")
-local2 = body2.get("local") or ""
-ok("T2.local_has_ny_offset", ("-04:00" in local2) or ("-05:00" in local2), f"local={local2}")
+def get_notifications(token: str) -> dict:
+    r = requests.get(f"{BASE_URL}/notifications", headers=auth(token), timeout=15)
+    assert r.status_code == 200, f"GET /notifications -> {r.status_code}: {r.text}"
+    return r.json()
 
-# ---------- T3 ----------
-print("\n--- T3: GET /api/server/time?tz=NotARealZone (fallback) ---")
-r = requests.get(f"{BASE}/server/time", params={"tz": "NotARealZone"}, timeout=15)
-ok("T3.status_200", r.status_code == 200, f"got {r.status_code}")
-body3 = r.json() if r.status_code == 200 else {}
-print("  body:", body3)
-ok("T3.tz_fallback_kolkata", body3.get("timezone") == "Asia/Kolkata", f"tz={body3.get('timezone')}")
-ok("T3.local_has_ist_offset", "+05:30" in (body3.get("local") or ""), f"local={body3.get('local')}")
 
-# ---------- T6 ----------
-print("\n--- T6: Logins ---")
-admin_tok = doctor_tok = demo_tok = None
-try:
-    admin_tok = login("admin@queuelive.com", "admin123")
-    ok("T6.admin_login", True)
-except Exception as e:
-    ok("T6.admin_login", False, str(e))
-try:
-    doctor_tok = login("doctor@queuelive.com", "doctor123")
-    ok("T6.doctor_login", True)
-except Exception as e:
-    ok("T6.doctor_login", False, str(e))
-try:
-    demo_tok = login("demo@queuelive.com", "demo123")
-    ok("T6.demo_login", True)
-except Exception as e:
-    ok("T6.demo_login", False, str(e))
-
-# ---------- T4 ----------
-print("\n--- T4: Availability reconcile ---")
-if not doctor_tok:
-    print("[SKIP] T4 — no doctor token")
-else:
-    h_doc = {"Authorization": f"Bearer {doctor_tok}"}
-    r = requests.get(f"{BASE}/services/svc_demo_clinic", timeout=20)
-    ok("T4.get_service_orig", r.status_code == 200, f"got {r.status_code}")
-    orig = r.json() if r.status_code == 200 else {}
-    orig_payload = {
-        "name": orig.get("name"),
-        "provider_name": orig.get("provider_name"),
-        "category": orig.get("category"),
-        "description": orig.get("description") or "",
-        "provider_email": orig.get("provider_email") or "",
-        "location": orig.get("location") or "",
-        "map_url": orig.get("map_url") or "",
-        "gallery": orig.get("gallery") or [],
-        "working_hours_start": orig.get("working_hours_start") or "09:00",
-        "working_hours_end": orig.get("working_hours_end") or "18:00",
-        "slot_minutes": orig.get("slot_minutes") or 15,
-        "shifts": orig.get("shifts") or [],
-        "date_shift_overrides": orig.get("date_shift_overrides") or {},
-        "unavailable_dates": orig.get("unavailable_dates") or [],
-        "unavailable_slots": orig.get("unavailable_slots") or {},
-    }
-    print(f"  original unavailable_dates: {orig_payload['unavailable_dates']}")
-    print(f"  original date_shift_overrides keys: {list(orig_payload['date_shift_overrides'].keys())}")
-
-    test_body = {
-        "name": orig_payload["name"],
-        "provider_name": orig_payload["provider_name"],
-        "category": orig_payload["category"],
-        "description": orig_payload["description"],
-        "provider_email": orig_payload["provider_email"],
-        "location": orig_payload["location"],
-        "map_url": orig_payload["map_url"],
-        "gallery": orig_payload["gallery"],
-        "working_hours_start": "09:00",
-        "working_hours_end": "18:00",
-        "slot_minutes": 15,
-        "shifts": [],
-        "date_shift_overrides": {
-            "2099-01-15": [{"label":"Morning","start":"09:00","end":"12:00","enabled":True}]
-        },
-        "unavailable_dates": ["2099-01-15", "2099-01-20"],
-        "unavailable_slots": {},
-    }
-    r = requests.post(f"{BASE}/services/svc_demo_clinic/availability",
-                      json=test_body, headers=h_doc, timeout=20)
-    ok("T4.post_availability", r.status_code == 200, f"got {r.status_code} body={r.text[:300]}")
-
-    r = requests.get(f"{BASE}/services/svc_demo_clinic", timeout=20)
-    ok("T4.get_service_after", r.status_code == 200, f"got {r.status_code}")
-    after = r.json() if r.status_code == 200 else {}
-    ud = after.get("unavailable_dates") or []
-    dso = after.get("date_shift_overrides") or {}
-    print(f"  after unavailable_dates: {ud}")
-    print(f"  after date_shift_overrides['2099-01-15']: {dso.get('2099-01-15')}")
-    ok("T4.reconcile_removed_15", "2099-01-15" not in ud, f"unavailable_dates={ud}")
-    ok("T4.reconcile_kept_20", "2099-01-20" in ud, f"unavailable_dates={ud}")
-    shifts_15 = dso.get("2099-01-15") or []
-    has_morning = any(
-        (s.get("label") == "Morning" and s.get("enabled") is True
-         and s.get("start") == "09:00" and s.get("end") == "12:00")
-        for s in shifts_15
+def set_status(staff_token: str, status: str) -> requests.Response:
+    r = requests.post(
+        f"{BASE_URL}/services/{SERVICE_ID}/status",
+        headers=auth(staff_token),
+        json={"status": status},
+        timeout=15,
     )
-    ok("T4.override_morning_kept", has_morning, f"shifts_15={shifts_15}")
+    assert r.status_code == 200, f"set status={status} -> {r.status_code}: {r.text}"
+    return r
 
-    r = requests.post(f"{BASE}/services/svc_demo_clinic/availability",
-                      json=orig_payload, headers=h_doc, timeout=20)
-    ok("T4.restore_original", r.status_code == 200, f"got {r.status_code}")
 
-# ---------- T5 ----------
-print("\n--- T5: Regression /slots?date=TODAY+7 ---")
-today_ist = datetime.now(timezone.utc).astimezone(ZoneInfo("Asia/Kolkata")).date()
-target = (today_ist + timedelta(days=7)).strftime("%Y-%m-%d")
-r = requests.get(f"{BASE}/services/svc_demo_clinic/slots", params={"date": target}, timeout=20)
-ok("T5.slots_status_200", r.status_code == 200, f"got {r.status_code} body={r.text[:300]}")
-slots_body = r.json() if r.status_code == 200 else {}
-slots_list = slots_body.get("slots") or []
-shifts = slots_body.get("shifts") or []
-print(f"  date={target} available={slots_body.get('available')} slots_count={len(slots_list)} shifts={len(shifts)}")
-if shifts:
-    ok("T5.slots_nonempty_when_shifts", len(slots_list) > 0,
-       f"shifts={len(shifts)} slots={len(slots_list)}")
-else:
-    ok("T5.no_shifts_acceptable", True, "no shifts configured — empty slots OK")
+def main():
+    failures = []
+    print("=" * 70)
+    print("PHASE 3: Status-change notifications")
+    print("=" * 70)
 
-# ---------- SUMMARY ----------
-print("\n========== SUMMARY ==========")
-print(f"PASS: {len(PASS)}")
-print(f"FAIL: {len(FAIL)}")
-for f in FAIL:
-    print(f"  - {f}")
+    # T0 setup
+    print("\n[T0] Login customer + book future appointment + capture N0")
+    cust = login("demo@queuelive.com", "demo123")
+    cust_token = cust["access_token"]
 
-sys.exit(0 if not FAIL else 1)
+    ist = ZoneInfo("Asia/Kolkata")
+    target_date = (datetime.now(ist) + timedelta(days=7)).strftime("%Y-%m-%d")
+    target_time = "10:00"
+    print(f"  scheduling {SERVICE_ID} on {target_date} at {target_time}")
+
+    doc = login("doctor@queuelive.com", "doctor123")
+    doc_token = doc["access_token"]
+    set_status(doc_token, "running")
+
+    book_resp = requests.post(
+        f"{BASE_URL}/appointments",
+        headers=auth(cust_token),
+        json={"service_id": SERVICE_ID, "scheduled_date": target_date, "scheduled_time": target_time},
+        timeout=15,
+    )
+    if book_resp.status_code != 200:
+        print(f"  [WARN] booking 10:00 failed: {book_resp.status_code} {book_resp.text}")
+        for t_alt in ["11:00", "12:00", "10:15", "10:30", "10:45", "09:30", "13:00", "14:00"]:
+            book_resp = requests.post(
+                f"{BASE_URL}/appointments",
+                headers=auth(cust_token),
+                json={"service_id": SERVICE_ID, "scheduled_date": target_date, "scheduled_time": t_alt},
+                timeout=15,
+            )
+            if book_resp.status_code == 200:
+                target_time = t_alt
+                break
+            else:
+                print(f"  [WARN] booking {t_alt} -> {book_resp.status_code}: {book_resp.text}")
+    assert book_resp.status_code == 200, f"could not book future appt: {book_resp.text}"
+    appt = book_resp.json()
+    appt_id = appt["appointment_id"]
+    print(f"  OK booked appointment_id={appt_id} status={appt['status']} at {target_time}")
+
+    n0_resp = get_notifications(cust_token)
+    N0 = len(n0_resp["notifications"])
+    print(f"  N0 (initial customer notification count) = {N0}")
+
+    # T1
+    print("\n[T1] doctor sets status running (idempotent) then paused")
+    set_status(doc_token, "running")
+    time.sleep(0.5)
+    # Snap before pause
+    n_before_pause_resp = get_notifications(cust_token)
+    n_before_pause = len(n_before_pause_resp["notifications"])
+    set_status(doc_token, "paused")
+    time.sleep(1.2)
+    print(f"  status set to paused (count before pause: {n_before_pause})")
+
+    # T2
+    print("\n[T2] customer GET /notifications expects queue_paused")
+    n2 = get_notifications(cust_token)
+    notifs2 = n2["notifications"]
+    print(f"  notification count: {n_before_pause} -> {len(notifs2)}")
+    if len(notifs2) <= n_before_pause:
+        failures.append(f"T2: notification count did not increase after pause ({n_before_pause} -> {len(notifs2)})")
+    paused_match = [n for n in notifs2 if n.get("type") == "queue_paused" and "paused" in (n.get("title") or "").lower()]
+    if not paused_match:
+        failures.append("T2: no notification with type=queue_paused and title containing 'paused' found")
+    else:
+        print(f"  OK found queue_paused notification: title={paused_match[0]['title']!r}")
+
+    # T3
+    print("\n[T3] doctor sets status offline")
+    count_before = len(notifs2)
+    set_status(doc_token, "offline")
+    time.sleep(1.2)
+    n3 = get_notifications(cust_token)
+    notifs3 = n3["notifications"]
+    print(f"  notification count: {count_before} -> {len(notifs3)}")
+    offline_match = [n for n in notifs3 if n.get("type") == "queue_offline"]
+    if not offline_match:
+        failures.append("T3: no notification with type=queue_offline found")
+    else:
+        print(f"  OK found queue_offline notification: title={offline_match[0]['title']!r}")
+    if len(notifs3) <= count_before:
+        failures.append(f"T3: notification count did not increase after offline ({count_before} -> {len(notifs3)})")
+
+    # T4
+    print("\n[T4] doctor sets status running")
+    count_before = len(notifs3)
+    set_status(doc_token, "running")
+    time.sleep(1.2)
+    n4 = get_notifications(cust_token)
+    notifs4 = n4["notifications"]
+    print(f"  notification count: {count_before} -> {len(notifs4)}")
+    started_match = [n for n in notifs4 if n.get("type") == "queue_started"]
+    if not started_match:
+        failures.append("T4: no notification with type=queue_started found")
+    else:
+        print(f"  OK found queue_started notification: title={started_match[0]['title']!r}")
+    if len(notifs4) <= count_before:
+        failures.append(f"T4: notification count did not increase after resume ({count_before} -> {len(notifs4)})")
+
+    # T5
+    print("\n[T5] doctor sets status running again — should NOT create notification")
+    count_before = len(notifs4)
+    set_status(doc_token, "running")
+    time.sleep(1.2)
+    n5 = get_notifications(cust_token)
+    notifs5 = n5["notifications"]
+    print(f"  notification count: {count_before} -> {len(notifs5)}")
+    if len(notifs5) != count_before:
+        failures.append(f"T5: duplicate notification created when status didn't change ({count_before} -> {len(notifs5)})")
+    else:
+        print("  OK no duplicate notification created")
+
+    # T6
+    print("\n[T6] cleanup — cancel the appointment and verify logins")
+    cancel_resp = requests.delete(
+        f"{BASE_URL}/appointments/{appt_id}",
+        headers=auth(cust_token),
+        timeout=15,
+    )
+    print(f"  DELETE appointment -> {cancel_resp.status_code}")
+    if cancel_resp.status_code != 200:
+        failures.append(f"T6: cancel returned {cancel_resp.status_code}: {cancel_resp.text}")
+
+    for email, pw in [("admin@queuelive.com", "admin123"), ("doctor@queuelive.com", "doctor123"), ("demo@queuelive.com", "demo123")]:
+        try:
+            login(email, pw)
+            print(f"  OK login {email}")
+        except AssertionError as e:
+            failures.append(f"T6 login {email} failed: {e}")
+
+    set_status(doc_token, "running")
+
+    # Summary
+    print("\n" + "=" * 70)
+    if failures:
+        print(f"FAIL ({len(failures)} issues):")
+        for f in failures:
+            print(f"  - {f}")
+        sys.exit(1)
+    else:
+        print("ALL PHASE 3 STATUS-CHANGE NOTIFICATION TESTS PASSED")
+
+
+if __name__ == "__main__":
+    main()

@@ -717,6 +717,7 @@ async def update_status(service_id: str, body: StatusUpdateIn, user: User = Depe
     # Manual statuses only — `closed` is reserved for the system (subscription expiry).
     if body.status not in ("running", "paused", "offline"):
         raise HTTPException(400, "Invalid status. Use running | paused | offline.")
+    prior = await db.services.find_one({"service_id": service_id}, {"_id": 0})
     res = await db.services.find_one_and_update(
         {"service_id": service_id},
         {"$set": {"status": body.status}},
@@ -725,6 +726,25 @@ async def update_status(service_id: str, body: StatusUpdateIn, user: User = Depe
     )
     if not res:
         raise HTTPException(404, "Service not found")
+    # Phase 3 notification: announce status change to every customer with an
+    # active appointment for this service so they hear about pause / offline /
+    # resume events without having to refresh.
+    if prior and prior.get("status") != body.status:
+        svc_name = res.get("name") or "Provider"
+        active_apts = await db.appointments.find(
+            {"service_id": service_id, "status": {"$in": ["waiting", "scheduled", "serving"]}},
+            {"_id": 0, "user_id": 1},
+        ).to_list(500)
+        for ap in active_apts:
+            uid = ap.get("user_id")
+            if not uid:
+                continue
+            if body.status == "running":
+                await create_notification(uid, "queue_started", f"🟢 {svc_name} resumed the queue", "The provider is now serving customers.", {"service_id": service_id})
+            elif body.status == "paused":
+                await create_notification(uid, "queue_paused", f"⏸ {svc_name} paused the queue", "Your slot is preserved. We'll notify you when service resumes.", {"service_id": service_id})
+            elif body.status == "offline":
+                await create_notification(uid, "queue_offline", f"🔴 {svc_name} went offline", "Your scheduled bookings are still safe. The provider will resume shortly.", {"service_id": service_id})
     await broadcast_queue(service_id)
     return Service(**res)
 

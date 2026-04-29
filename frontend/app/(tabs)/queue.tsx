@@ -272,6 +272,17 @@ export default function MyQueue() {
                         <Text style={styles.youArePrefix}>YOU ARE</Text>
                         <Text style={styles.positionText}>#{pos}</Text>
                         <Text style={styles.positionSub}>~{eta} min waiting time</Text>
+                        {eta > 0 ? (
+                          <View style={styles.etaClockBadge}>
+                            <Ionicons name="time" size={12} color={COLORS.primary} />
+                            <Text style={styles.etaClockText}>
+                              Estimated turn at {(() => {
+                                const t = new Date(Date.now() + eta * 60_000);
+                                return t.toLocaleTimeString('en', { hour: 'numeric', minute: '2-digit', hour12: true });
+                              })()}
+                            </Text>
+                          </View>
+                        ) : null}
                       </>
                     )}
                   </Animated.View>
@@ -281,8 +292,26 @@ export default function MyQueue() {
                     <View style={{ flex: 1, marginLeft: SPACING.sm }}>
                       <Text style={styles.schedDate}>{prettyDate(a.scheduled_date)}</Text>
                       <Text style={styles.schedTime}>{to12h(a.scheduled_time)}</Text>
+                      {(() => {
+                        try {
+                          const dt = new Date(`${a.scheduled_date}T${a.scheduled_time}:00`);
+                          const diffMs = dt.getTime() - Date.now();
+                          if (expired) return <Text style={styles.schedCountdown}>Slot has passed</Text>;
+                          if (diffMs <= 0) return <Text style={[styles.schedCountdown, { color: COLORS.statusRunning }]}>Starting now</Text>;
+                          const mins = Math.round(diffMs / 60_000);
+                          if (mins < 60) return <Text style={[styles.schedCountdown, mins <= 15 && { color: COLORS.statusPaused }]}>Starts in {mins} min</Text>;
+                          const hrs = Math.floor(mins / 60);
+                          const rem = mins % 60;
+                          if (hrs < 24) return <Text style={styles.schedCountdown}>Starts in {hrs}h{rem > 0 ? ` ${rem}m` : ''}</Text>;
+                          const days = Math.floor(hrs / 24);
+                          return <Text style={styles.schedCountdown}>In {days} day{days === 1 ? '' : 's'}</Text>;
+                        } catch { return null; }
+                      })()}
                     </View>
-                    <Text style={styles.tokenText}>#{a.queue_number}</Text>
+                    <View style={{ alignItems: 'flex-end' }}>
+                      <Text style={styles.tokenLabelMini}>TOKEN</Text>
+                      <Text style={styles.tokenText}>#{a.queue_number}</Text>
+                    </View>
                   </View>
                 )}
 
@@ -429,6 +458,15 @@ const styles = StyleSheet.create({
   youArePrefix: { fontSize: 10, letterSpacing: 2, color: COLORS.textMuted, fontWeight: '700' },
   positionText: { fontSize: 72, fontWeight: '800', color: COLORS.primary, letterSpacing: -3, lineHeight: 76 },
   positionSub: { fontSize: 13, color: COLORS.textMuted, marginTop: 2 },
+  etaClockBadge: {
+    flexDirection: 'row', alignItems: 'center', gap: 4,
+    backgroundColor: COLORS.primary + '14',
+    borderWidth: 1, borderColor: COLORS.primary + '33',
+    borderRadius: RADIUS.pill,
+    paddingHorizontal: 10, paddingVertical: 4,
+    marginTop: 8,
+  },
+  etaClockText: { fontSize: 11, color: COLORS.primary, fontWeight: '700', letterSpacing: 0.4 },
   nowText: { fontSize: 48, fontWeight: '800', color: COLORS.statusRunning, letterSpacing: -2 },
   scheduledBox: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.surfaceMuted, padding: SPACING.md, borderRadius: RADIUS.input },
   liveStatusHeader: {
@@ -458,6 +496,8 @@ const styles = StyleSheet.create({
   metricValue: { fontSize: 16, fontWeight: '800', color: COLORS.primary, letterSpacing: -0.3 },
   schedDate: { fontSize: 16, fontWeight: '600', color: COLORS.primary },
   schedTime: { fontSize: 13, color: COLORS.textMuted, marginTop: 2 },
+  schedCountdown: { fontSize: 11, color: COLORS.primary, fontWeight: '700', marginTop: 4, letterSpacing: 0.4 },
+  tokenLabelMini: { fontSize: 9, color: COLORS.textMuted, fontWeight: '700', letterSpacing: 1 },
   tokenText: { fontSize: 18, fontWeight: '700', color: COLORS.accent },
   rescheduledNote: { fontSize: 11, color: COLORS.statusPaused, fontStyle: 'italic', textAlign: 'center' },
   tapHintRow: {

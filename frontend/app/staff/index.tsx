@@ -334,6 +334,9 @@ const completeOrSkip = async (appointmentId: string, action: 'complete' | 'skip'
     }
   };
 
+  // Average minutes per person — used in the Now Serving meta row + customer ETAs.
+  const avgServiceMinutes: number | null = service?.avg_minutes_per_person ?? null;
+
   if (loading) {
     return (
       <SafeAreaView style={styles.safe}>
@@ -520,6 +523,31 @@ const completeOrSkip = async (appointmentId: string, action: 'complete' | 'skip'
             <>
               <Text style={styles.nowToken} testID="staff-now-serving-token">#{nowServing.queue_number}</Text>
               <Text style={styles.nowName}>{nowServing.user_name}</Text>
+              <View style={styles.nowMetaRow}>
+                {nowServing.scheduled_time ? (
+                  <View style={styles.nowMetaChip}>
+                    <Ionicons name="time-outline" size={11} color={COLORS.primary} />
+                    <Text style={styles.nowMetaText}>Slot {to12h(nowServing.scheduled_time)}</Text>
+                  </View>
+                ) : (
+                  <View style={[styles.nowMetaChip, { backgroundColor: COLORS.statusRunningBg, borderColor: COLORS.statusRunning + '44' }]}>
+                    <Ionicons name="flash" size={11} color={COLORS.statusRunning} />
+                    <Text style={[styles.nowMetaText, { color: COLORS.statusRunning }]}>Live queue</Text>
+                  </View>
+                )}
+                {nowServing.user_phone ? (
+                  <View style={styles.nowMetaChip}>
+                    <Ionicons name="call-outline" size={11} color={COLORS.primary} />
+                    <Text style={styles.nowMetaText}>{nowServing.user_phone}</Text>
+                  </View>
+                ) : null}
+                {avgServiceMinutes != null ? (
+                  <View style={styles.nowMetaChip}>
+                    <Ionicons name="timer-outline" size={11} color={COLORS.primary} />
+                    <Text style={styles.nowMetaText}>Avg {avgServiceMinutes}m / person</Text>
+                  </View>
+                ) : null}
+              </View>
             </>
           ) : (
             <Text style={styles.nowIdle}>— idle —</Text>
@@ -1167,6 +1195,19 @@ const styles = StyleSheet.create({
   nowToken: { fontSize: 60, fontWeight: '700', color: COLORS.primary, letterSpacing: -2, lineHeight: 66 },
   nowName: { fontSize: 15, color: COLORS.textMain },
   nowIdle: { fontSize: 20, color: COLORS.textMuted, paddingVertical: SPACING.md },
+  nowMetaRow: {
+    flexDirection: 'row', flexWrap: 'wrap',
+    justifyContent: 'center', gap: 6,
+    marginTop: SPACING.sm,
+  },
+  nowMetaChip: {
+    flexDirection: 'row', alignItems: 'center', gap: 4,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1, borderColor: COLORS.border,
+    borderRadius: RADIUS.pill,
+    paddingHorizontal: 10, paddingVertical: 4,
+  },
+  nowMetaText: { fontSize: 11, fontWeight: '600', color: COLORS.primary },
   nowActions: { flexDirection: 'row', gap: SPACING.sm, marginTop: SPACING.sm, flexWrap: 'wrap' },
   actionBtn: {
     flexDirection: 'row', alignItems: 'center', gap: 6,

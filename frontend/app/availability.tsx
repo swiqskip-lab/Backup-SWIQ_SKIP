@@ -17,6 +17,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { apiRequest, useAuth } from '../auth';
 import { COLORS, SPACING, RADIUS } from '../theme';
 import TimePickerField from '../components/TimePickerField';
+import { localIso } from '../utils/time';
 
 /**
  * Dedicated Availability screen for clients (staff/admin).
@@ -178,7 +179,7 @@ export default function Availability() {
                 const days = Array.from({ length: 30 }, (_, i) => {
                   const d = new Date(today);
                   d.setDate(today.getDate() + i);
-                  const iso = d.toISOString().split('T')[0];
+                  const iso = localIso(d);
                   return {
                     iso,
                     dow: d.toLocaleDateString(undefined, { weekday: 'short' }),
@@ -238,6 +239,14 @@ export default function Availability() {
                   const next = [...activeShifts];
                   next[i] = { ...next[i], ...patch };
                   setOverrideShifts(activeDate, next);
+                  // Enabling any shift = explicit "I'm available" — auto-remove the
+                  // date from unavailable_dates so it doesn't render red OFF for users.
+                  if (patch.enabled === true) {
+                    const cur = svc.unavailable_dates || [];
+                    if (cur.includes(activeDate)) {
+                      updateSvc({ unavailable_dates: cur.filter((d: string) => d !== activeDate) });
+                    }
+                  }
                 };
 
                 const prettyDate = (iso: string) => {

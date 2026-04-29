@@ -1212,6 +1212,68 @@ metadata:
           returned. This is exactly what unblocks brand-new clients from being
           instantly locked on first hit of enforce_client_access.
 
+  - task: "Server-time endpoint + availability reconcile"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: |
+          Verified end-to-end via /app/backend_test.py against the public preview URL
+          (2026-04-29). 26/26 assertions PASS. No backend code modified.
+
+          T1 — GET /api/server/time (no auth, default tz Asia/Kolkata):
+            200 with body keys [utc, local, today_iso, now_hhmm, timezone].
+              utc      = "2026-04-29T19:13:37.633875+00:00" (contains "+00:00") ✅
+              local    = "2026-04-30T00:43:37.633875+05:30" (contains "+05:30") ✅
+              today_iso= "2026-04-30" (matches /^\d{4}-\d{2}-\d{2}$/, == IST date now) ✅
+              now_hhmm = "00:43"   (matches /^\d{2}:\d{2}$/) ✅
+              timezone == "Asia/Kolkata" ✅
+
+          T2 — GET /api/server/time?tz=America/New_York:
+            200 with timezone == "America/New_York" and local offset "-04:00"
+            (EDT) — matches the spec's "-04:00 or -05:00" expectation. ✅
+
+          T3 — GET /api/server/time?tz=NotARealZone:
+            200, falls back to timezone == "Asia/Kolkata", local has "+05:30".
+            Confirmed ZoneInfo error is caught and DEFAULT_TZ used. ✅
+
+          T4 — Availability reconcile (server.py update_availability lines 736-747):
+            As doctor@queuelive.com:
+              GET /api/services/svc_demo_clinic captured original (unavailable_dates=[],
+              date_shift_overrides keys=['2026-04-23']).
+              POST /api/services/svc_demo_clinic/availability with body
+                date_shift_overrides = {"2099-01-15":[{"label":"Morning",
+                  "start":"09:00","end":"12:00","enabled":true}]}
+                unavailable_dates    = ["2099-01-15","2099-01-20"]
+              -> 200 OK.
+              GET /api/services/svc_demo_clinic verified:
+                response.unavailable_dates == ["2099-01-20"] — "2099-01-15" REMOVED
+                  because that date has an enabled override shift. ✅
+                response.unavailable_dates contains "2099-01-20" — kept (no override). ✅
+                response.date_shift_overrides["2099-01-15"] == Morning shift
+                  09:00-12:00 enabled=true (unchanged). ✅
+              Restore: POST /availability with the captured original payload -> 200. ✅
+
+          T5 — Regression /api/services/svc_demo_clinic/slots?date=2026-05-07
+            (TODAY+7 IST): 200, available=true, shifts=1, slots=32 — non-empty. ✅
+
+          T6 — Regression logins:
+            admin@queuelive.com/admin123     -> 200 ✅
+            doctor@queuelive.com/doctor123   -> 200 ✅
+            demo@queuelive.com/demo123       -> 200 ✅
+
+          Implementation confirmed:
+            - server.py:759-776  GET /server/time uses ZoneInfo(tz or DEFAULT_TZ),
+              falls back to DEFAULT_TZ on bad zone, returns the 5 documented keys.
+            - server.py:736-747  update_availability reconciles: if
+              date_shift_overrides[d] has any enabled shift, d is stripped from
+              unavailable_dates before the $set write to MongoDB.
+
 test_plan:
   current_focus: []
   stuck_tasks: []

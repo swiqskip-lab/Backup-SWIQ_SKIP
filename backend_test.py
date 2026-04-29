@@ -1,202 +1,184 @@
+"""Backend tests for:
+1) GET /api/server/time
+2) POST /api/services/{id}/availability reconcile (unavailable_dates vs date_shift_overrides)
+3) Regression: slots and logins
 """
-Backend tests for SWIQ production bug fixes:
-  FIX 1 - is_user_subscribed() auto-trial seeding for brand-new clients
-  FIX 2 - (frontend-only, not tested here)
-Also covers:
-  T2 - offline service still allows customer bookings
-  T3 - cleanup
-  T4 - basic regression (logins, /api/services)
-"""
-import os
-import asyncio
 import sys
-from datetime import datetime, timedelta, timezone
-
 import requests
-from motor.motor_asyncio import AsyncIOMotorClient
-from dotenv import load_dotenv
+from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
+import re as _re
 
-load_dotenv("/app/backend/.env")
+BASE = "https://wait-status-live.preview.emergentagent.com/api"
 
-MONGO_URL = os.environ["MONGO_URL"]
-DB_NAME = os.environ.get("DB_NAME", "test_database")
+PASS = []
+FAIL = []
 
-# Resolve backend public URL from frontend .env
-FRONTEND_ENV = "/app/frontend/.env"
-BASE = None
-with open(FRONTEND_ENV) as f:
-    for line in f:
-        if line.startswith("EXPO_PUBLIC_BACKEND_URL="):
-            BASE = line.split("=", 1)[1].strip().strip('"')
-if not BASE:
-    sys.exit("Could not resolve backend URL")
-API = BASE.rstrip("/") + "/api"
-print(f"Testing backend: {API}")
-
-ADMIN = ("admin@queuelive.com", "admin123")
-DOCTOR = ("doctor@queuelive.com", "doctor123")
-CUSTOMER = ("demo@queuelive.com", "demo123")
-
-results = []
-
-
-def check(name, cond, detail=""):
-    status = "PASS" if cond else "FAIL"
-    results.append((status, name, detail))
-    print(f"[{status}] {name}  {detail}")
-    return cond
-
+def ok(name, cond, info=""):
+    if cond:
+        PASS.append(name)
+        print(f"[PASS] {name}  {info}")
+    else:
+        FAIL.append(f"{name}  {info}")
+        print(f"[FAIL] {name}  {info}")
 
 def login(email, password):
-    r = requests.post(f"{API}/auth/login", json={"email": email, "password": password}, timeout=30)
-    assert r.status_code == 200, f"Login failed for {email}: {r.status_code} {r.text}"
+    r = requests.post(f"{BASE}/auth/login", json={"email": email, "password": password}, timeout=20)
+    r.raise_for_status()
     return r.json()["access_token"]
 
+# ---------- T1 ----------
+print("\n--- T1: GET /api/server/time (default Asia/Kolkata) ---")
+r = requests.get(f"{BASE}/server/time", timeout=15)
+ok("T1.status_200", r.status_code == 200, f"got {r.status_code}")
+body = r.json() if r.status_code == 200 else {}
+print("  body:", body)
+ok("T1.has_keys", all(k in body for k in ["utc","local","today_iso","now_hhmm","timezone"]),
+   f"keys={list(body.keys())}")
+ok("T1.utc_has_offset", "+00:00" in (body.get("utc") or ""), f"utc={body.get('utc')}")
+ok("T1.local_has_ist_offset", "+05:30" in (body.get("local") or ""), f"local={body.get('local')}")
+ok("T1.today_iso_format", bool(_re.fullmatch(r"\d{4}-\d{2}-\d{2}", body.get("today_iso") or "")),
+   f"today_iso={body.get('today_iso')}")
+ok("T1.now_hhmm_format", bool(_re.fullmatch(r"\d{2}:\d{2}", body.get("now_hhmm") or "")),
+   f"now_hhmm={body.get('now_hhmm')}")
+ok("T1.tz_kolkata", body.get("timezone") == "Asia/Kolkata", f"tz={body.get('timezone')}")
 
-def hdr(tok):
-    return {"Authorization": f"Bearer {tok}"}
+expected_today_ist = datetime.now(timezone.utc).astimezone(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d")
+ok("T1.today_iso_matches_ist", body.get("today_iso") == expected_today_ist,
+   f"server={body.get('today_iso')} vs expected={expected_today_ist}")
 
+# ---------- T2 ----------
+print("\n--- T2: GET /api/server/time?tz=America/New_York ---")
+r = requests.get(f"{BASE}/server/time", params={"tz": "America/New_York"}, timeout=15)
+ok("T2.status_200", r.status_code == 200, f"got {r.status_code}")
+body2 = r.json() if r.status_code == 200 else {}
+print("  body:", body2)
+ok("T2.tz_newyork", body2.get("timezone") == "America/New_York", f"tz={body2.get('timezone')}")
+local2 = body2.get("local") or ""
+ok("T2.local_has_ny_offset", ("-04:00" in local2) or ("-05:00" in local2), f"local={local2}")
 
-async def mongo_prep(doctor_email):
-    client = AsyncIOMotorClient(MONGO_URL)
-    db = client[DB_NAME]
-    user = await db.users.find_one({"email": doctor_email}, {"_id": 0, "user_id": 1, "email": 1})
-    if not user:
-        raise RuntimeError("doctor user not found")
-    uid = user["user_id"]
-    del_res = await db.subscriptions.delete_many({"user_id": uid})
-    await db.services.update_one(
-        {"service_id": "svc_demo_clinic"},
-        {"$set": {"status": "running"}},
+# ---------- T3 ----------
+print("\n--- T3: GET /api/server/time?tz=NotARealZone (fallback) ---")
+r = requests.get(f"{BASE}/server/time", params={"tz": "NotARealZone"}, timeout=15)
+ok("T3.status_200", r.status_code == 200, f"got {r.status_code}")
+body3 = r.json() if r.status_code == 200 else {}
+print("  body:", body3)
+ok("T3.tz_fallback_kolkata", body3.get("timezone") == "Asia/Kolkata", f"tz={body3.get('timezone')}")
+ok("T3.local_has_ist_offset", "+05:30" in (body3.get("local") or ""), f"local={body3.get('local')}")
+
+# ---------- T6 ----------
+print("\n--- T6: Logins ---")
+admin_tok = doctor_tok = demo_tok = None
+try:
+    admin_tok = login("admin@queuelive.com", "admin123")
+    ok("T6.admin_login", True)
+except Exception as e:
+    ok("T6.admin_login", False, str(e))
+try:
+    doctor_tok = login("doctor@queuelive.com", "doctor123")
+    ok("T6.doctor_login", True)
+except Exception as e:
+    ok("T6.doctor_login", False, str(e))
+try:
+    demo_tok = login("demo@queuelive.com", "demo123")
+    ok("T6.demo_login", True)
+except Exception as e:
+    ok("T6.demo_login", False, str(e))
+
+# ---------- T4 ----------
+print("\n--- T4: Availability reconcile ---")
+if not doctor_tok:
+    print("[SKIP] T4 — no doctor token")
+else:
+    h_doc = {"Authorization": f"Bearer {doctor_tok}"}
+    r = requests.get(f"{BASE}/services/svc_demo_clinic", timeout=20)
+    ok("T4.get_service_orig", r.status_code == 200, f"got {r.status_code}")
+    orig = r.json() if r.status_code == 200 else {}
+    orig_payload = {
+        "name": orig.get("name"),
+        "provider_name": orig.get("provider_name"),
+        "category": orig.get("category"),
+        "description": orig.get("description") or "",
+        "provider_email": orig.get("provider_email") or "",
+        "location": orig.get("location") or "",
+        "map_url": orig.get("map_url") or "",
+        "gallery": orig.get("gallery") or [],
+        "working_hours_start": orig.get("working_hours_start") or "09:00",
+        "working_hours_end": orig.get("working_hours_end") or "18:00",
+        "slot_minutes": orig.get("slot_minutes") or 15,
+        "shifts": orig.get("shifts") or [],
+        "date_shift_overrides": orig.get("date_shift_overrides") or {},
+        "unavailable_dates": orig.get("unavailable_dates") or [],
+        "unavailable_slots": orig.get("unavailable_slots") or {},
+    }
+    print(f"  original unavailable_dates: {orig_payload['unavailable_dates']}")
+    print(f"  original date_shift_overrides keys: {list(orig_payload['date_shift_overrides'].keys())}")
+
+    test_body = {
+        "name": orig_payload["name"],
+        "provider_name": orig_payload["provider_name"],
+        "category": orig_payload["category"],
+        "description": orig_payload["description"],
+        "provider_email": orig_payload["provider_email"],
+        "location": orig_payload["location"],
+        "map_url": orig_payload["map_url"],
+        "gallery": orig_payload["gallery"],
+        "working_hours_start": "09:00",
+        "working_hours_end": "18:00",
+        "slot_minutes": 15,
+        "shifts": [],
+        "date_shift_overrides": {
+            "2099-01-15": [{"label":"Morning","start":"09:00","end":"12:00","enabled":True}]
+        },
+        "unavailable_dates": ["2099-01-15", "2099-01-20"],
+        "unavailable_slots": {},
+    }
+    r = requests.post(f"{BASE}/services/svc_demo_clinic/availability",
+                      json=test_body, headers=h_doc, timeout=20)
+    ok("T4.post_availability", r.status_code == 200, f"got {r.status_code} body={r.text[:300]}")
+
+    r = requests.get(f"{BASE}/services/svc_demo_clinic", timeout=20)
+    ok("T4.get_service_after", r.status_code == 200, f"got {r.status_code}")
+    after = r.json() if r.status_code == 200 else {}
+    ud = after.get("unavailable_dates") or []
+    dso = after.get("date_shift_overrides") or {}
+    print(f"  after unavailable_dates: {ud}")
+    print(f"  after date_shift_overrides['2099-01-15']: {dso.get('2099-01-15')}")
+    ok("T4.reconcile_removed_15", "2099-01-15" not in ud, f"unavailable_dates={ud}")
+    ok("T4.reconcile_kept_20", "2099-01-20" in ud, f"unavailable_dates={ud}")
+    shifts_15 = dso.get("2099-01-15") or []
+    has_morning = any(
+        (s.get("label") == "Morning" and s.get("enabled") is True
+         and s.get("start") == "09:00" and s.get("end") == "12:00")
+        for s in shifts_15
     )
-    client.close()
-    return uid, del_res.deleted_count
+    ok("T4.override_morning_kept", has_morning, f"shifts_15={shifts_15}")
 
+    r = requests.post(f"{BASE}/services/svc_demo_clinic/availability",
+                      json=orig_payload, headers=h_doc, timeout=20)
+    ok("T4.restore_original", r.status_code == 200, f"got {r.status_code}")
 
-async def mongo_check_trial(uid):
-    client = AsyncIOMotorClient(MONGO_URL)
-    db = client[DB_NAME]
-    sub = await db.subscriptions.find_one({"user_id": uid}, {"_id": 0})
-    client.close()
-    return sub
+# ---------- T5 ----------
+print("\n--- T5: Regression /slots?date=TODAY+7 ---")
+today_ist = datetime.now(timezone.utc).astimezone(ZoneInfo("Asia/Kolkata")).date()
+target = (today_ist + timedelta(days=7)).strftime("%Y-%m-%d")
+r = requests.get(f"{BASE}/services/svc_demo_clinic/slots", params={"date": target}, timeout=20)
+ok("T5.slots_status_200", r.status_code == 200, f"got {r.status_code} body={r.text[:300]}")
+slots_body = r.json() if r.status_code == 200 else {}
+slots_list = slots_body.get("slots") or []
+shifts = slots_body.get("shifts") or []
+print(f"  date={target} available={slots_body.get('available')} slots_count={len(slots_list)} shifts={len(shifts)}")
+if shifts:
+    ok("T5.slots_nonempty_when_shifts", len(slots_list) > 0,
+       f"shifts={len(shifts)} slots={len(slots_list)}")
+else:
+    ok("T5.no_shifts_acceptable", True, "no shifts configured — empty slots OK")
 
+# ---------- SUMMARY ----------
+print("\n========== SUMMARY ==========")
+print(f"PASS: {len(PASS)}")
+print(f"FAIL: {len(FAIL)}")
+for f in FAIL:
+    print(f"  - {f}")
 
-async def mongo_delete_appt(appt_id):
-    client = AsyncIOMotorClient(MONGO_URL)
-    db = client[DB_NAME]
-    await db.appointments.delete_one({"appointment_id": appt_id})
-    client.close()
-
-
-def main():
-    admin_tok = login(*ADMIN)
-    check("admin login", True)
-    doctor_tok = login(*DOCTOR)
-    check("doctor login", True)
-    customer_tok = login(*CUSTOMER)
-    check("customer login", True)
-
-    # =============== T1 — auto-trial fix ===============
-    print("\n=== T1 — auto-trial subscription seeding ===")
-
-    r = requests.put(
-        f"{API}/admin/subscription/config",
-        json={"enabled": True, "free_trial_days": 14, "payment_mode": "mock"},
-        headers=hdr(admin_tok),
-        timeout=30,
-    )
-    check("PUT /admin/subscription/config enabled=true", r.status_code == 200,
-          f"status={r.status_code} body={r.text[:200]}")
-
-    doctor_uid, deleted = asyncio.run(mongo_prep(DOCTOR[0]))
-    print(f"  doctor user_id={doctor_uid}, deleted {deleted} subscription records")
-    check("mongo cleanup (subs deleted, service=running)", True)
-
-    r = requests.get(f"{API}/services/svc_demo_clinic", headers=hdr(doctor_tok), timeout=30)
-    svc_body = r.json() if r.status_code == 200 else {}
-    check("T1a GET /services/svc_demo_clinic (doctor) -> 200", r.status_code == 200,
-          f"status={r.status_code}")
-    check("T1b service.status == 'running' (NOT 'closed') after auto-trial seed",
-          svc_body.get("status") == "running", f"status={svc_body.get('status')!r}")
-
-    sub = asyncio.run(mongo_check_trial(doctor_uid))
-    has_trial = bool(sub and sub.get("status") == "trial" and sub.get("trial_ends_at"))
-    trial_future = False
-    if has_trial:
-        te = sub["trial_ends_at"]
-        if isinstance(te, str):
-            te = datetime.fromisoformat(te.replace("Z", "+00:00"))
-        if te.tzinfo is None:
-            te = te.replace(tzinfo=timezone.utc)
-        trial_future = te > datetime.now(timezone.utc)
-    check("T1c Mongo: doctor has status=='trial' with trial_ends_at in the future",
-          has_trial and trial_future, f"sub={sub}")
-
-    r = requests.post(f"{API}/services/svc_demo_clinic/status",
-                      json={"status": "offline"}, headers=hdr(doctor_tok), timeout=30)
-    check("T1d POST /services/svc_demo_clinic/status offline -> 200",
-          r.status_code == 200 and r.json().get("status") == "offline",
-          f"status={r.status_code} body={r.text[:200]}")
-
-    r = requests.get(f"{API}/services/svc_demo_clinic", headers=hdr(doctor_tok), timeout=30)
-    status_seen = r.json().get("status") if r.status_code == 200 else None
-    check("T1e GET after manual offline shows 'offline' (NOT clobbered to 'closed')",
-          r.status_code == 200 and status_seen == "offline", f"status_seen={status_seen!r}")
-
-    # =============== T2 — offline still allows customer bookings ===============
-    print("\n=== T2 — offline allows customer bookings ===")
-    ist = timezone(timedelta(hours=5, minutes=30))
-    target_date = (datetime.now(ist) + timedelta(days=7)).strftime("%Y-%m-%d")
-
-    r = requests.post(f"{API}/appointments",
-                      json={"service_id": "svc_demo_clinic",
-                            "scheduled_date": target_date, "scheduled_time": "10:00"},
-                      headers=hdr(customer_tok), timeout=30)
-    ok = r.status_code == 200
-    appt_id = r.json().get("appointment_id") if ok else None
-    check("T2 POST /appointments while offline -> 200", ok,
-          f"status={r.status_code} body={r.text[:300]}")
-    if appt_id:
-        asyncio.run(mongo_delete_appt(appt_id))
-        print(f"  cleaned up appointment {appt_id}")
-
-    # =============== T3 — cleanup ===============
-    print("\n=== T3 — cleanup ===")
-    r = requests.post(f"{API}/services/svc_demo_clinic/status",
-                      json={"status": "running"}, headers=hdr(doctor_tok), timeout=30)
-    check("T3a restore service status=running",
-          r.status_code == 200 and r.json().get("status") == "running",
-          f"status={r.status_code}")
-
-    r = requests.put(f"{API}/admin/subscription/config",
-                     json={"enabled": False}, headers=hdr(admin_tok), timeout=30)
-    check("T3b disable subscription mode", r.status_code == 200, f"status={r.status_code}")
-
-    # =============== T4 — regression ===============
-    print("\n=== T4 — regression ===")
-    for email, pw, label in [(ADMIN[0], ADMIN[1], "admin"),
-                              (DOCTOR[0], DOCTOR[1], "doctor"),
-                              (CUSTOMER[0], CUSTOMER[1], "customer")]:
-        r = requests.post(f"{API}/auth/login",
-                          json={"email": email, "password": pw}, timeout=30)
-        check(f"T4 login {label}", r.status_code == 200, f"status={r.status_code}")
-
-    r = requests.get(f"{API}/services", headers=hdr(customer_tok), timeout=30)
-    services_ok = r.status_code == 200 and isinstance(r.json(), list) and len(r.json()) > 0
-    check("T4 GET /services (customer) -> 200 list", services_ok, f"status={r.status_code}")
-    if services_ok:
-        missing = [s.get("service_id") for s in r.json() if "has_published_availability" not in s]
-        check("T4 every service has 'has_published_availability' flag",
-              not missing, f"missing_on={missing}")
-
-    print("\n================ SUMMARY ================")
-    fails = [x for x in results if x[0] == "FAIL"]
-    for s, n, _ in results:
-        print(f"[{s}] {n}")
-    print(f"\nTotal: {len(results)}, PASS: {len(results) - len(fails)}, FAIL: {len(fails)}")
-    if fails:
-        sys.exit(1)
-
-
-if __name__ == "__main__":
-    main()
+sys.exit(0 if not FAIL else 1)

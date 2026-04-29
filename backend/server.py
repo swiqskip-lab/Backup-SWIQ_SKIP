@@ -733,6 +733,18 @@ async def update_availability(service_id: str, body: AvailabilityUpdateIn, user:
     update = {k: v for k, v in body.dict().items() if v is not None}
     if not update:
         raise HTTPException(400, "Nothing to update")
+    # Reconcile: if a date has any enabled override shift, it MUST NOT be in
+    # unavailable_dates. Enabling shifts is an explicit "I'm available" signal
+    # that wins over a previously-set day-off marker.
+    overrides = update.get("date_shift_overrides") or {}
+    unavail = list(update.get("unavailable_dates") or [])
+    if overrides and unavail:
+        cleaned = []
+        for d in unavail:
+            shifts = overrides.get(d) or []
+            if not any((s or {}).get("enabled") for s in shifts):
+                cleaned.append(d)
+        update["unavailable_dates"] = cleaned
     res = await db.services.find_one_and_update(
         {"service_id": service_id},
         {"$set": update},
@@ -742,6 +754,26 @@ async def update_availability(service_id: str, body: AvailabilityUpdateIn, user:
     if not res:
         raise HTTPException(404, "Service not found")
     return Service(**res)
+
+# ============ SERVER TIME (single source of truth) ============
+@api_router.get("/server/time")
+async def get_server_time(tz: Optional[str] = None):
+    """Return the canonical server clock so every device shows the same "today".
+    Optional `?tz=Asia/Kolkata` query param overrides the default tz used to
+    compute `today_iso` (date string in that local tz)."""
+    try:
+        zone = ZoneInfo(tz) if tz else ZoneInfo(DEFAULT_TZ)
+    except Exception:
+        zone = ZoneInfo(DEFAULT_TZ)
+    now_utc = datetime.now(timezone.utc)
+    now_local = now_utc.astimezone(zone)
+    return {
+        "utc": now_utc.isoformat(),
+        "local": now_local.isoformat(),
+        "today_iso": now_local.strftime("%Y-%m-%d"),
+        "now_hhmm": now_local.strftime("%H:%M"),
+        "timezone": str(zone),
+    }
 
 @api_router.get("/services/{service_id}/stats")
 async def service_stats(service_id: str, date: str, user: User = Depends(require_staff)):

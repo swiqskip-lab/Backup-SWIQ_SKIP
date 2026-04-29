@@ -19,7 +19,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import { apiRequest, BACKEND, useAuth } from '../../auth';
 import { COLORS, SPACING, RADIUS, getServiceStatusInfo } from '../../theme';
-import { to12h, prettyDate, localIso, getDayAvailabilityKind } from '../../utils/time';
+import { to12h, prettyDate, localIso, istIso, getDayAvailabilityKind, serverNext30Days } from '../../utils/time';
 
 export default function ServiceDetail() {
   const { id, reschedule_appt } = useLocalSearchParams<{ id: string; reschedule_appt?: string }>();
@@ -51,16 +51,10 @@ export default function ServiceDetail() {
     return () => loop.stop();
   }, [blink]);
 
-  const next30Days = React.useMemo(() => {
-    const arr: Date[] = [];
-    const today = new Date();
-    for (let i = 0; i < 30; i++) {
-      const d = new Date(today);
-      d.setDate(today.getDate() + i);
-      arr.push(d);
-    }
-    return arr;
-  }, []);
+  // 30-day calendar anchored on the SERVER's IST "today" — refreshed by the
+  // top-level <ServerTimeSyncer/>. We treat each entry as a YYYY-MM-DD string
+  // (not a Date) so device timezone never corrupts the date keys.
+  const next30Days = React.useMemo(() => serverNext30Days(), []);
 
   const [slotsReason, setSlotsReason] = useState<string | null>(null);
   const [serviceLocked, setServiceLocked] = useState(false);
@@ -262,8 +256,11 @@ export default function ServiceDetail() {
             ) : (
               <>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-              {next30Days.map((d) => {
-                const iso = localIso(d);
+              {next30Days.map((iso) => {
+                const [yy, mm, dd] = iso.split('-').map(Number);
+                // Build a "label-only" Date in UTC so the weekday/month text
+                // matches the iso key regardless of device tz.
+                const d = new Date(Date.UTC(yy, mm - 1, dd));
                 const unavail = (service.unavailable_dates || []).includes(iso);
                 const active = selectedDate === iso;
                 const kind = getDayAvailabilityKind(service, iso);
@@ -286,24 +283,23 @@ export default function ServiceDetail() {
                       active && { color: '#fff' },
                       unavail && { color: COLORS.statusDelayed },
                     ]}>
-                      {d.toLocaleDateString('en', { weekday: 'short' }).toUpperCase()}
+                      {d.toLocaleDateString('en', { weekday: 'short', timeZone: 'UTC' }).toUpperCase()}
                     </Text>
                     <Text style={[
                       styles.dateNum,
                       active && { color: '#fff' },
                       unavail && { color: COLORS.statusDelayed, textDecorationLine: 'line-through' },
                     ]}>
-                      {d.getDate()}
+                      {dd}
                     </Text>
                     <Text style={[
                       styles.dateMon,
                       active && { color: '#fff' },
                       unavail && { color: COLORS.statusDelayed },
                     ]}>
-                      {unavail ? 'OFF' : d.toLocaleDateString('en', { month: 'short' }).toUpperCase()}
+                      {unavail ? 'OFF' : d.toLocaleDateString('en', { month: 'short', timeZone: 'UTC' }).toUpperCase()}
                     </Text>
                     {unavail ? <View style={styles.dateCellStrike} /> : null}
-                    {/* Top-right indicator dot: red for unavailable, green for available, none otherwise */}
                     <View style={[
                       styles.dateCellDot,
                       unavail

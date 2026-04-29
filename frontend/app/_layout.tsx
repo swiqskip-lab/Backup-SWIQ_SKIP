@@ -5,6 +5,30 @@ import { AuthProvider, useAuth } from '../auth';
 import { ActivityIndicator, View } from 'react-native';
 import { COLORS } from '../theme';
 import { NotificationsProvider } from '../components/NotificationsProvider';
+import Constants from 'expo-constants';
+import { refreshServerToday } from '../utils/time';
+
+const BACKEND_URL =
+  process.env.EXPO_PUBLIC_BACKEND_URL ||
+  process.env.EXPO_BACKEND_URL ||
+  (Constants.expoConfig?.extra as any)?.EXPO_BACKEND_URL ||
+  '';
+
+// Fetch server time once at app start + every 5 minutes so all calendars
+// share the SAME "today" (server's date in service timezone). Falls back
+// silently to device-local date on network errors.
+function ServerTimeSyncer() {
+  React.useEffect(() => {
+    let cancelled = false;
+    const tick = () => {
+      if (!cancelled && BACKEND_URL) refreshServerToday(BACKEND_URL);
+    };
+    tick();
+    const id = setInterval(tick, 5 * 60 * 1000);
+    return () => { cancelled = true; clearInterval(id); };
+  }, []);
+  return null;
+}
 
 function AuthGate({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
@@ -54,6 +78,7 @@ export default function RootLayout() {
     <SafeAreaProvider>
       <AuthProvider>
         <NotificationsProvider>
+          <ServerTimeSyncer />
           <AuthGate>
             <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: COLORS.background } }}>
               <Stack.Screen name="splash" options={{ animation: 'fade' }} />

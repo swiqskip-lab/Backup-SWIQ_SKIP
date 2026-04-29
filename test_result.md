@@ -2173,6 +2173,51 @@ agent_communication:
       - working: true
         agent: "testing"
         comment: |
+          RE-VERIFICATION 2026-04-29 — WebSocket push for the new UrgencyBanner.
+          /app/backend_test_ws_notifications.py 11/11 PASS against the public
+          preview URL. No backend code modified.
+
+            Step 1 — POST /api/auth/login demo@queuelive.com/demo123 -> 200 ✅
+                     (user_id=user_94bd27e8c4ae)
+            Step 2 — POST /api/auth/login doctor@queuelive.com/doctor123 -> 200 ✅
+            Setup  — Booked an active customer appointment (TODAY+7 IST, 10:00,
+                     status=scheduled, appt_9a74393d18) so create_notification
+                     has a recipient on every status flip.
+            Step 3 — Doctor POST /api/services/svc_demo_clinic/status {paused} -> 200.
+                     GET /api/notifications (customer) confirms a fresh row with
+                     type='queue_paused' and
+                     title='⏸ City Health Clinic paused the queue'. ✅
+            Step 4 — Doctor POST .../status {running} -> 200. Customer's
+                     /notifications has a new row type='queue_started' with
+                     title='🟢 City Health Clinic resumed the queue'. ✅
+            Step 5 — WSS /api/ws/notifications?token=<customer JWT> handshake
+                     accepted, first frame is
+                     {"type":"hello","unread_count":14}. ✅
+            Step 6a — Doctor flipped service to paused while customer WS open.
+                     WS frame received within 8s:
+                     {type:"notification", data:{type:"queue_paused",
+                      title:"⏸ City Health Clinic paused the queue",
+                      data:{service_id:"svc_demo_clinic"}, ...}}. ✅
+            Step 6b — Doctor flipped to running. WS frame received:
+                     {type:"notification", data:{type:"queue_started",
+                      title:"🟢 City Health Clinic resumed the queue",
+                      data:{service_id:"svc_demo_clinic"}, ...}}. ✅
+                     CRITICAL PATH for the frontend banner — confirmed working.
+            Step 7 — Admin POST /api/admin/broadcast {role:"all",
+                     title:"WS Test broadcast 210603", message:"Hello world"} -> 200
+                     {"ok":true,"sent":7}. NOTE: review request mentioned
+                     /api/notifications/broadcast — the actual server route is
+                     /api/admin/broadcast (server.py:2623). WS frame received:
+                     {type:"notification", data:{type:"broadcast",
+                      title:"WS Test broadcast 210603",
+                      message:"Hello world", data:{from:"admin"}, ...}}. ✅
+
+          Cleanup: service left at status="running"; appointment cancelled.
+          Backend code untouched.
+
+      - working: true
+        agent: "testing"
+        comment: |
           Phase 3 status-change notifications verified end-to-end via
           /app/backend_test.py against the public preview URL (2026-04-29).
           ALL 6 scenarios (T0..T6) PASS. No backend code modified.
@@ -2205,6 +2250,24 @@ agent_communication:
               the required 🟢 / ⏸ / 🔴 emojis in titles for running/paused/offline.
 
 agent_communication:
+  - agent: "testing"
+    message: |
+      WS notifications regression for the new push UrgencyBanner (2026-04-29):
+      /app/backend_test_ws_notifications.py 11/11 PASS against the public
+      preview URL. The full critical path the frontend banner depends on was
+      verified live — pause/resume by the doctor while the customer holds an
+      open WSS to /api/ws/notifications produces a real-time
+      {type:"notification", data:{type:"queue_paused"|"queue_started", ...}}
+      frame within ~5 s. Admin /api/admin/broadcast also pushes a
+      {type:"notification", data:{type:"broadcast", ...}} frame on the same
+      socket. Hello frame on connect carries {unread_count:int}. Service is
+      left in status="running" and the test appointment cancelled.
+      MINOR / FYI: the review request mentioned POST
+      /api/notifications/broadcast — the actual server route is
+      /api/admin/broadcast (server.py:2623). Behaviour matches the spec; only
+      the path string differs.
+      No backend code modified.
+
   - agent: "testing"
     message: |
       Phase 3 status-change notifications (2026-04-29): 6/6 PASS via

@@ -109,6 +109,15 @@ export default function MyQueue() {
 
   useFocusEffect(useCallback(() => { load(); }, [load]));
 
+  // Auto-refresh while screen is focused — re-fetch /appointments/active every
+  // 5s so token numbers, status changes, reschedules etc. surface in near
+  // real-time without manual pull-to-refresh. WebSocket already drives the
+  // queue snapshot; this poll covers the appointments list itself.
+  useFocusEffect(useCallback(() => {
+    const id = setInterval(() => { load(); }, 5000);
+    return () => clearInterval(id);
+  }, [load]));
+
   // Open one WS per unique live service (not scheduled-only)
   useEffect(() => {
     const liveSvcIds = Array.from(new Set(

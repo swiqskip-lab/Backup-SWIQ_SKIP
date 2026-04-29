@@ -333,10 +333,44 @@ class ConnectionManager:
 manager = ConnectionManager()
 
 # ============ QUEUE HELPERS ============
+async def _auto_promote_scheduled(service_id: str, service: Dict) -> None:
+    """Promote any `scheduled` appointment whose slot time has arrived (in the
+    service's local tz) to `waiting`, so it joins the live queue and the
+    staff dashboard surfaces it. Called on every snapshot/broadcast — keeps
+    the queue auto-starting without a separate cron."""
+    try:
+        tz = _service_tz(service)
+        now_local = datetime.now(timezone.utc).astimezone(tz)
+        cursor = db.appointments.find(
+            {"service_id": service_id, "status": "scheduled"},
+            {"_id": 0, "appointment_id": 1, "scheduled_date": 1, "scheduled_time": 1},
+        )
+        promoted: List[str] = []
+        async for ap in cursor:
+            sd = ap.get("scheduled_date")
+            st = ap.get("scheduled_time")
+            if not sd or not st:
+                continue
+            try:
+                slot_dt = datetime.fromisoformat(f"{sd}T{st}:00").replace(tzinfo=tz)
+            except Exception:
+                continue
+            if slot_dt <= now_local:
+                promoted.append(ap["appointment_id"])
+        if promoted:
+            await db.appointments.update_many(
+                {"appointment_id": {"$in": promoted}},
+                {"$set": {"status": "waiting"}},
+            )
+    except Exception as e:
+        logger.warning(f"auto-promote err: {e}")
+
 async def build_queue_snapshot(service_id: str) -> dict:
     service = await db.services.find_one({"service_id": service_id}, {"_id": 0})
     if not service:
         return {"service_id": service_id, "error": "not found"}
+    # Auto-promote scheduled→waiting when slot time has arrived
+    await _auto_promote_scheduled(service_id, service)
     # waiting appointments sorted by booked_at
     waiting_cursor = db.appointments.find(
         {"service_id": service_id, "status": {"$in": ["waiting", "serving"]}},
@@ -1293,6 +1327,13 @@ async def call_next(service_id: str, user: User = Depends(require_staff)):
         {"service_id": service_id, "status": "serving"},
         {"$set": {"status": "done", "finished_at": datetime.now(timezone.utc)}},
     )
+    # Auto-promote any scheduled appointments whose slot time has arrived so
+    # they become eligible for "next" (Call Next now correctly picks scheduled
+    # bookings as well as live walk-ins, prioritising whoever has been booked
+    # / scheduled longest).
+    svc_for_promo = await db.services.find_one({"service_id": service_id}, {"_id": 0})
+    if svc_for_promo:
+        await _auto_promote_scheduled(service_id, svc_for_promo)
     # pick next waiting
     nxt = await db.appointments.find_one_and_update(
         {"service_id": service_id, "status": "waiting"},

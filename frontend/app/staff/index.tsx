@@ -223,6 +223,25 @@ const completeOrSkip = async (appointmentId: string, action: 'complete' | 'skip'
 
   useEffect(() => { loadBookings(); }, [loadBookings]);
 
+  // Auto-refresh: poll bookings + stats every 5 seconds so the staff dashboard
+  // mirrors the customer experience in near-real-time. WebSocket already handles
+  // queue snapshots; this poll covers stats + the bookings list (scheduled
+  // appointments) which aren't part of the queue snapshot.
+  useEffect(() => {
+    if (!selected) return;
+    const id = setInterval(() => {
+      loadBookings();
+      // Refresh stats too — uses the existing fetch helper.
+      (async () => {
+        try {
+          const s = await apiRequest(`/services/${selected}/stats?date=${bookingsDate}`, { method: 'GET' }, token);
+          if (s) setStats(s);
+        } catch { /* ignore poll errors */ }
+      })();
+    }, 5000);
+    return () => clearInterval(id);
+  }, [selected, bookingsDate, token, loadBookings]);
+
   const loadRescheduleSlots = async (iso: string) => {
     if (!selected) return;
     setRescheduleDate(iso);

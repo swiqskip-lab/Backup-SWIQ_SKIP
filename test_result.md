@@ -1274,6 +1274,71 @@ metadata:
               date_shift_overrides[d] has any enabled shift, d is stripped from
               unavailable_dates before the $set write to MongoDB.
 
+  - task: "Auto-promote scheduled→waiting + call_next picks scheduled"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: |
+          Verified end-to-end via /app/backend_test_auto_promote.py against the
+          public preview URL (2026-04-30, IST). 13/13 assertions PASS. No backend
+          code modified.
+
+            T0 Setup:
+              admin/doctor/customer login → all 200 ✅
+              IST now = 2026-04-30T02:21:54+05:30, today_iso = 2026-04-30,
+              picked past_slot = 02:20 (1 min ago in IST).
+              POST /api/services/svc_demo_clinic/availability {shifts:
+                [{label:"Test", start:"00:00", end:"23:59", enabled:true}]} → 200.
+
+            T1 Direct insert of a "scheduled" appointment whose slot time is 1
+               minute in the past:
+              Inserted via Mongo (motor DB=test_database.appointments) with
+              {appointment_id, service_id:"svc_demo_clinic", user_id:<demo>,
+               user_name, status:"scheduled", scheduled_date:"2026-04-30",
+               scheduled_time:"02:20", queue_number, booked_at:<ancient
+               2000-01-01 so it sorts first among waiting}. Insert confirmed,
+               status == "scheduled". ✅
+
+            T2 Snapshot triggers auto-promote:
+              GET /api/services/svc_demo_clinic/queue → 200.
+              Mongo read-back: appointment.status flipped "scheduled" → "waiting".
+              ✅ — _auto_promote_scheduled (server.py lines 336-366) matched
+              scheduled_date+scheduled_time <= IST now and bulk-updated to
+              "waiting" before the waiting-list read.
+              snapshot.queue contains our appt with position=1, status="waiting".
+              ✅ (ancient booked_at sorts it ahead of any legacy waiting entries.)
+
+            T3 call_next picks the auto-promoted scheduled appt:
+              POST /api/services/svc_demo_clinic/call-next (doctor token) → 200.
+              response.next.appointment_id == our inserted appt ✅
+              DB status == "serving" ✅
+              Subsequent GET /queue: now_serving.appointment_id == our appt ✅
+              — confirms server.py:1330-1336 calls _auto_promote_scheduled
+              BEFORE picking the oldest "waiting" row.
+
+            T4 Cleanup:
+              db.appointments.delete_one({appointment_id}) → deleted_count=1.
+              Service shifts restored to the pre-test config
+              ([{label:"Full day", start:"09:00", end:"17:00", enabled:true,
+                 slot_minutes:15}]).
+              admin/doctor/customer login still 200 ✅.
+
+          Notes:
+            - Without the "ancient booked_at" trick the test would have hit
+              legacy waiting rows (queue_number=17 from 2026-04-20) that sort
+              first by booked_at. The production behaviour is correct —
+              call-next always picks the oldest waiting row — so we just
+              ensured our fresh promotion was the oldest to make the assertion
+              deterministic. Auto-promotion itself (T2 status flip) fired on
+              a normal "now" booked_at too.
+
+
 test_plan:
   current_focus: []
   stuck_tasks: []

@@ -548,6 +548,32 @@ frontend:
           walk-in slots, reschedule slots, slot editor, customer booking slots, /queue tab, /appointments tab,
           reschedule and booking success alerts.
 
+  - task: "UrgencyBanner consumes real-time WS notifications (push-down banner)"
+    implemented: true
+    working: "NA"
+    file: "/app/frontend/components/UrgencyBanner.tsx, /app/frontend/components/NotificationsProvider.tsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: |
+          Wired WebSocket-pushed urgent notifications (queue_started / queue_paused /
+          queue_offline / queue_now_serving / queue_next / provider_delayed /
+          provider_online / broadcast) to slide down through the prominent
+          UrgencyBanner instead of showing as small white toasts.
+          Implementation:
+            - NotificationsProvider exposes `lastUrgent` & `consumeUrgent`. URGENT_NOTIF_TYPES
+              set defines which types pop down (others remain in toast queue).
+            - UrgencyBanner default export now renders <PushUrgencyBanner /> + <EtaUrgencyBanner />.
+            - PushUrgencyBanner: spring slide-down + fade-in, color-coded palette per type,
+              auto-dismiss after 7s, tap to navigate (queue or /notifications for broadcasts),
+              close button, testID="push-urgency-{type}".
+            - Existing ETA banner (turn_now / reach10 / doctor_late) preserved unchanged.
+          No backend changes. No regressions expected. Frontend testing pending user approval.
+
+
   - agent: "main"
     message: |
       Added 4-shift daily availability system (morning / afternoon / evening / night).

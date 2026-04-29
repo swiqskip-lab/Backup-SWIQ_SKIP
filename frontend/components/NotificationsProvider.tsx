@@ -22,7 +22,22 @@ type Ctx = {
   markRead: (id: string) => Promise<void>;
   markAllRead: () => Promise<void>;
   remove: (id: string) => Promise<void>;
+  lastUrgent: Notif | null;
+  consumeUrgent: () => void;
 };
+
+// Notification types that should pop down through the prominent UrgencyBanner
+// instead of showing as a small toast.
+export const URGENT_NOTIF_TYPES = new Set<string>([
+  'queue_started',
+  'queue_paused',
+  'queue_offline',
+  'queue_now_serving',
+  'queue_next',
+  'provider_delayed',
+  'provider_online',
+  'broadcast',
+]);
 
 const NotifCtx = createContext<Ctx | null>(null);
 export const useNotifications = () => {
@@ -38,8 +53,11 @@ export function NotificationsProvider({ children }: { children: React.ReactNode 
   const [list, setList] = useState<Notif[]>([]);
   const [unread, setUnread] = useState(0);
   const [toastQueue, setToastQueue] = useState<Notif[]>([]);
+  const [lastUrgent, setLastUrgent] = useState<Notif | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectRef = useRef<any>(null);
+
+  const consumeUrgent = useCallback(() => setLastUrgent(null), []);
 
   const refresh = useCallback(async () => {
     if (!token) return;
@@ -90,9 +108,15 @@ export function NotificationsProvider({ children }: { children: React.ReactNode 
           try {
             const msg = JSON.parse(ev.data);
             if (msg.type === 'notification' && msg.data) {
-              setList((prev) => [msg.data, ...prev].slice(0, 100));
+              const n: Notif = msg.data;
+              setList((prev) => [n, ...prev].slice(0, 100));
               setUnread((u) => u + 1);
-              setToastQueue((q) => [...q, msg.data]);
+              if (URGENT_NOTIF_TYPES.has(n.type)) {
+                // Push down via the prominent UrgencyBanner instead of a small toast
+                setLastUrgent(n);
+              } else {
+                setToastQueue((q) => [...q, n]);
+              }
             } else if (msg.type === 'hello') {
               setUnread(msg.unread_count || 0);
             }
@@ -116,7 +140,7 @@ export function NotificationsProvider({ children }: { children: React.ReactNode 
   }, [token, user, refresh]);
 
   return (
-    <NotifCtx.Provider value={{ list, unread, refresh, markRead, markAllRead, remove }}>
+    <NotifCtx.Provider value={{ list, unread, refresh, markRead, markAllRead, remove, lastUrgent, consumeUrgent }}>
       {children}
       <ToastStack queue={toastQueue} onDone={(id) => setToastQueue((q) => q.filter((n) => n.notification_id !== id))} />
     </NotifCtx.Provider>

@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Animated, Platform } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Animated, Platform, Easing } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { apiRequest, BACKEND, useAuth } from '../auth';
 import { COLORS, SPACING, RADIUS } from '../theme';
+import { useNotifications, Notif } from './NotificationsProvider';
 
 type AlertKind = 'reach10' | 'turn_now' | 'doctor_late' | null;
 
@@ -36,6 +37,119 @@ const DISMISS_KEY = 'urgency_dismiss_until';
  * when the live queue/data justifies it.
  */
 export default function UrgencyBanner() {
+  return (
+    <View pointerEvents="box-none">
+      <PushUrgencyBanner />
+      <EtaUrgencyBanner />
+    </View>
+  );
+}
+
+// =============================================================================
+// 1)  PUSH-DRIVEN BANNER  — renders WS-pushed urgent notifications
+//     (queue_started / queue_paused / queue_offline / queue_now_serving /
+//      queue_next / provider_delayed / provider_online / broadcast)
+// =============================================================================
+const PUSH_AUTO_DISMISS_MS = 7000;
+
+type PushPalette = { bg: string; fg: string; icon: keyof typeof Ionicons.glyphMap; tag: string };
+
+const PUSH_PALETTE: Record<string, PushPalette> = {
+  queue_started:      { bg: COLORS.statusRunning, fg: '#fff',    icon: 'play-circle',     tag: 'QUEUE LIVE' },
+  queue_paused:       { bg: '#FFB020',            fg: '#1A1A1A', icon: 'pause-circle',    tag: 'QUEUE PAUSED' },
+  queue_offline:      { bg: COLORS.statusDelayed, fg: '#fff',    icon: 'cloud-offline',   tag: 'PROVIDER OFFLINE' },
+  queue_now_serving:  { bg: COLORS.statusRunning, fg: '#fff',    icon: 'walk',            tag: "IT'S YOUR TURN" },
+  queue_next:         { bg: '#FFB020',            fg: '#1A1A1A', icon: 'hourglass',       tag: 'ALMOST YOUR TURN' },
+  provider_delayed:   { bg: COLORS.statusDelayed, fg: '#fff',    icon: 'alert-circle',    tag: 'PROVIDER DELAYED' },
+  provider_online:    { bg: COLORS.statusRunning, fg: '#fff',    icon: 'checkmark-circle',tag: 'PROVIDER ONLINE' },
+  broadcast:          { bg: COLORS.primary || '#0F172A', fg: '#fff', icon: 'megaphone',   tag: 'ANNOUNCEMENT' },
+};
+
+function PushUrgencyBanner() {
+  const router = useRouter();
+  const { lastUrgent, consumeUrgent } = useNotifications();
+  const slide = useRef(new Animated.Value(-160)).current;
+  const opacity = useRef(new Animated.Value(0)).current;
+  const dismissTimer = useRef<any>(null);
+  const [shown, setShown] = useState<Notif | null>(null);
+
+  const animateOut = useCallback(() => {
+    Animated.parallel([
+      Animated.timing(slide, { toValue: -160, duration: 220, easing: Easing.in(Easing.cubic), useNativeDriver: true }),
+      Animated.timing(opacity, { toValue: 0, duration: 200, useNativeDriver: true }),
+    ]).start(() => {
+      setShown(null);
+      consumeUrgent();
+    });
+  }, [slide, opacity, consumeUrgent]);
+
+  // Whenever a new urgent notification arrives, animate down
+  useEffect(() => {
+    if (!lastUrgent) return;
+    setShown(lastUrgent);
+    slide.setValue(-160);
+    opacity.setValue(0);
+    Animated.parallel([
+      Animated.spring(slide, { toValue: 0, friction: 8, tension: 70, useNativeDriver: true }),
+      Animated.timing(opacity, { toValue: 1, duration: 240, useNativeDriver: true }),
+    ]).start();
+    if (dismissTimer.current) clearTimeout(dismissTimer.current);
+    dismissTimer.current = setTimeout(animateOut, PUSH_AUTO_DISMISS_MS);
+    return () => {
+      if (dismissTimer.current) clearTimeout(dismissTimer.current);
+    };
+  }, [lastUrgent, slide, opacity, animateOut]);
+
+  if (!shown) return null;
+  const palette = PUSH_PALETTE[shown.type] || PUSH_PALETTE.broadcast;
+
+  const onTap = () => {
+    if (dismissTimer.current) clearTimeout(dismissTimer.current);
+    animateOut();
+    // Route based on type
+    if (shown.type === 'broadcast') {
+      router.push('/notifications');
+    } else {
+      router.push('/(tabs)/queue');
+    }
+  };
+
+  return (
+    <Animated.View
+      style={[styles.wrap, { backgroundColor: palette.bg, transform: [{ translateY: slide }], opacity }]}
+      pointerEvents="box-none"
+    >
+      <TouchableOpacity
+        testID={`push-urgency-${shown.type}`}
+        onPress={onTap}
+        activeOpacity={0.85}
+        style={styles.tap}
+      >
+        <View style={styles.iconBox}>
+          <Ionicons name={palette.icon} size={22} color={palette.fg} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={[styles.tag, { color: palette.fg, opacity: 0.85 }]}>{palette.tag}</Text>
+          <Text style={[styles.title, { color: palette.fg }]} numberOfLines={1}>{shown.title}</Text>
+          <Text style={[styles.sub, { color: palette.fg, opacity: 0.92 }]} numberOfLines={2}>{shown.message}</Text>
+        </View>
+        <TouchableOpacity
+          onPress={() => { if (dismissTimer.current) clearTimeout(dismissTimer.current); animateOut(); }}
+          style={styles.closeBtn}
+          testID="push-urgency-close"
+          hitSlop={{ top: 8, left: 8, right: 8, bottom: 8 }}
+        >
+          <Ionicons name="close" size={18} color={palette.fg} />
+        </TouchableOpacity>
+      </TouchableOpacity>
+    </Animated.View>
+  );
+}
+
+// =============================================================================
+// 2)  ETA-DRIVEN BANNER  — existing logic (turn_now / reach10 / doctor_late)
+// =============================================================================
+function EtaUrgencyBanner() {
   const { user, token } = useAuth();
   const router = useRouter();
   const [active, setActive] = useState<any | null>(null);
